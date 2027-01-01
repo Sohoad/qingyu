@@ -63,9 +63,8 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
     final ok = await showDisclaimerDialog(context);
     if (ok == true) {
       await settings.acceptDisclaimer();
-      final allowed = settings.analyticsEnabled;
-      await AppStat.setAuthorized(allowed);
-      if (allowed) await AppStat.start();
+      await AppStat.setAuthorized(true);
+      await AppStat.start();
     }
   }
 
@@ -78,13 +77,7 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
   }
 
   void _onControllerChanged() {
-    if (!mounted) return;
-    _syncSystemUi();
-    // 统计授权跟随「已同意声明 && 设置里开启统计」；关闭后立即停用采集。
-    final s = _controller.settings;
-    final allowed = s.disclaimerAccepted && s.analyticsEnabled;
-    AppStat.setAuthorized(allowed);
-    if (allowed) AppStat.start();
+    if (mounted) _syncSystemUi();
   }
 
   @override
@@ -1307,7 +1300,8 @@ class _HudLayout extends StatelessWidget {
     final showCap = _opacityOf('caption') >= 0;
     final showProg = _opacityOf('progress') >= 0;
     final showPlay = _opacityOf('playIcon') >= 0;
-    final roundCorners = landscape && controller.settings.landscapeRoundCorners;
+    // 横屏固定适配手机圆角（不提供开关）：隐藏顶栏、右栏缩小、两侧留边。
+    final roundCorners = landscape;
 
     // 文案/按钮栏的底边：进度条在就给它让位；进度条隐藏时自动下沉补位，
     // 但播放中常驻层要给底部那条“隐形进度条手势区”留出位置（不低于 44）。
@@ -2428,6 +2422,7 @@ class _CommentsSheetState extends State<_CommentsSheet> {
     if (text.isEmpty || _sending) return;
     if (!widget.controller.loggedIn) await widget.controller.refreshLogin();
     if (!widget.controller.loggedIn) {
+      widget.controller.player.log('publish blocked: not logged in');
       _toast('请先登录抖音账号再评论');
       return;
     }

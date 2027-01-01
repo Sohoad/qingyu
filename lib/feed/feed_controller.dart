@@ -87,6 +87,7 @@ class FeedController extends ChangeNotifier {
 
   Future<void> refreshLogin() async {
     final v = await DouyinApi.hasLogin();
+    player.log('login state=$v');
     if (v != _loggedIn) {
       _loggedIn = v;
       notifyListeners();
@@ -394,8 +395,15 @@ class FeedController extends ChangeNotifier {
       var hasMore = true;
       var pages = 0;
       _lastSkippedLow = 0;
+      // 重装/首次启动本地游标被清空时，按当前时间随机跳过前 1~3 页，
+      // 避免每次重装都从第一页拉到同一批默认视频。
+      final freshStart = settings.feedCursor.isEmpty || settings.feedCursor == '0';
+      final skipPages = freshStart
+          ? 1 + (DateTime.now().millisecondsSinceEpoch ~/ 1000) % 3
+          : 0;
+      var skipped = 0;
       // 多翻几页攒够高赞视频（低赞/AI 在循环里过滤），再按点赞从高到低排序。
-      while (pages < 8 && collected.length < 8 && hasMore) {
+      while (pages < 8 + skipPages && collected.length < 8 && hasMore) {
         final prevCursor = cursor;
         final page = await DouyinApi.fetchFeed(
           count: 20,
@@ -403,10 +411,16 @@ class FeedController extends ChangeNotifier {
           cursor: cursor,
         );
         if (page.items.isEmpty) break;
-        if (pages == 0) firstPage = page.items;
         cursor = page.cursor;
         hasMore = page.hasMore;
         pages++;
+        if (skipped < skipPages) {
+          skipped++;
+          player.log('reload skip page=$skipped/$skipPages (fresh start)');
+          if (cursor == prevCursor) break;
+          continue;
+        }
+        if (firstPage.isEmpty) firstPage = page.items;
         for (final item in page.items) {
           if (!seen.add(item.id)) continue;
           if (watched.contains(item.id)) continue;
@@ -418,7 +432,8 @@ class FeedController extends ChangeNotifier {
         }
         if (cursor == prevCursor) break;
       }
-      player.log('reload pages=$pages collected=${collected.length} watched=${watched.length}');
+      player.log(
+          'reload pages=$pages skipped=$skipped skipPages=$skipPages collected=${collected.length} watched=${watched.length}');
       var needBackfill = false;
       if (collected.isEmpty) {
         // 先降级显示第一页（保证有内容），后台继续翻页找没看过的。

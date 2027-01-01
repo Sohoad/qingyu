@@ -265,6 +265,7 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
                 dialog.setCancelable(false)
                 loginDialog = dialog
                 var finished = false
+                var ticks = 0
                 val poll = object : Runnable {
                     override fun run() {
                         if (finished) return
@@ -275,6 +276,7 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
                             finished = true
                             cm.flush()
                             cl.cookie = cookie
+                            android.util.Log.i("qingyuDouyin", "login success cookieLen=${cookie.length}")
                             try {
                                 result.success(cookie)
                             } catch (_: Throwable) {
@@ -282,6 +284,14 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
                             dialog.dismiss()
                             return
                         }
+                        if (ticks % 5 == 0) {
+                            val names = cookie.split(";").mapNotNull { seg ->
+                                val n = seg.trim().substringBefore("=", "").trim()
+                                n.ifEmpty { null }
+                            }
+                            android.util.Log.i("qingyuDouyin", "login poll names=$names")
+                        }
+                        ticks++
                         mainHandler.postDelayed(this, 1200)
                     }
                 }

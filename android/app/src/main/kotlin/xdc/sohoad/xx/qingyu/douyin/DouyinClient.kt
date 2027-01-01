@@ -244,7 +244,8 @@ class DouyinClient(context: Context) {
                 val params = commonParams()
                 params["count"] = count.toString()
                 params["cursor"] = cursor.ifBlank { "0" }
-                params["refresh_index"] = "1"
+                // 每次请求带不同 refresh_index（Dart 侧按页递增/随机起始），避免总是同一批。
+                params["refresh_index"] = refreshIndex.coerceAtLeast(1).toString()
                 signedRequest(
                     "/aweme/v1/web/follow/feed/",
                     "https://www.douyin.com/follow",
