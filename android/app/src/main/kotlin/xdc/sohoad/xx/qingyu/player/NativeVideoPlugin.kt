@@ -193,11 +193,21 @@ class NativeVideoPlugin :
             }
             "showMiniPlayer" -> {
                 val ctx = appContext
-                val url = call.argument<String>("url") ?: ""
+                val rawItems = call.argument<List<*>>("items") ?: emptyList<Any>()
+                val items = rawItems.mapNotNull { m ->
+                    if (m is Map<*, *>) {
+                        val u = m["url"]?.toString() ?: ""
+                        if (u.isBlank()) null else u to (m["title"]?.toString() ?: "")
+                    } else {
+                        null
+                    }
+                }
+                val startIndex = call.argument<Int>("startIndex") ?: 0
                 val pos = call.argument<Number>("positionMs")?.toLong() ?: 0L
                 val autoPlay = call.argument<Boolean>("autoPlay") ?: true
-                val title = call.argument<String>("title") ?: ""
-                if (ctx == null || url.isBlank() || !android.provider.Settings.canDrawOverlays(ctx)) {
+                val loop = call.argument<Boolean>("loop") ?: true
+                val aspect = call.argument<Number>("aspect")?.toDouble() ?: (16.0 / 9.0)
+                if (ctx == null || items.isEmpty() || !android.provider.Settings.canDrawOverlays(ctx)) {
                     result.success(false)
                     return
                 }
@@ -205,16 +215,17 @@ class NativeVideoPlugin :
                     if (miniPlayer == null) {
                         miniPlayer = MiniPlayer(
                             ctx,
-                            onLike = { methodChannel?.invokeMethod("miniAction", mapOf("action" to "like")) },
-                            onExpand = {
+                            onExpand = { idx, position ->
                                 miniPlayer?.hide()
                                 bringAppToFront(ctx)
-                                methodChannel?.invokeMethod("miniAction", mapOf("action" to "expand"))
+                                methodChannel?.invokeMethod(
+                                    "miniAction",
+                                    mapOf("action" to "expand", "index" to idx, "positionMs" to position),
+                                )
                             },
-                            onClosed = { methodChannel?.invokeMethod("miniAction", mapOf("action" to "closed")) },
                         )
                     }
-                    miniPlayer?.show(url, pos, autoPlay, title)
+                    miniPlayer?.show(items, startIndex, pos, autoPlay, loop, aspect)
                     result.success(miniPlayer?.isShowing ?: false)
                 } catch (t: Throwable) {
                     Log.w("qingyuPlayer", "showMiniPlayer failed: ${t.message}")

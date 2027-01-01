@@ -51,12 +51,16 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
     _pageController = PageController();
     WidgetsBinding.instance.addObserver(this);
     _controller.addListener(_onControllerChanged);
-    NativeVideoPlayer.instance.onMiniAction = (action) {
+    NativeVideoPlayer.instance.onMiniAction = (action, args) {
       if (!mounted) return;
-      if (action == 'like') {
-        if (_controller.hasFeed) unawaited(_controller.toggleLike(_controller.current));
+      if (action == 'expand') {
+        _miniActive = false;
+        // 小窗里可能已经自动切到下一条，回到 App 时对齐到小窗当前视频。
+        final idx = (args['index'] as num?)?.toInt() ?? 0;
+        if (idx > 0 && _controller.hasFeed) {
+          _controller.requestJump(_controller.index + idx, animate: false);
+        }
       } else if (action == 'closed') {
-        // 用户主动关掉小窗：回到 App 时保持暂停。
         _miniActive = false;
         _controller.clearSystemPauseFlag();
       }
@@ -88,8 +92,21 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  String _lastTab = '';
+
   void _onControllerChanged() {
-    if (mounted) _syncSystemUi();
+    if (!mounted) return;
+    _syncSystemUi();
+    // 顶栏切换「推荐/精选」后回到第一页。
+    final tab = _controller.settings.feedTab;
+    if (_lastTab.isEmpty) {
+      _lastTab = tab;
+    } else if (tab != _lastTab) {
+      _lastTab = tab;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _pageController.hasClients) _pageController.jumpToPage(0);
+      });
+    }
   }
 
   @override
@@ -177,13 +194,24 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
     if (!s.miniPlayerEnabled || !_controller.hasFeed) return;
     final p = NativeVideoPlayer.instance;
     if (!await p.hasOverlayPermission()) return;
-    final url = _controller.currentUrl;
-    if (url.isEmpty) return;
+    // 小窗播放列表：从当前视频开始最多 8 条；loop 设置决定播完是循环当前还是自动下一条。
+    final items = <Map<String, String>>[];
+    for (var i = _controller.index;
+        i < _controller.items.length && items.length < 8;
+        i++) {
+      final it = _controller.items[i];
+      final url = _controller.videoUrlFor(it);
+      if (url.isEmpty) continue;
+      items.add(<String, String>{'url': url, 'title': it.author});
+    }
+    if (items.isEmpty) return;
     final shown = await p.showMiniPlayer(
-      url: url,
+      items: items,
+      startIndex: 0,
       positionMs: _controller.position.inMilliseconds,
       autoPlay: wasPlaying,
-      title: _controller.current.author,
+      loop: _controller.looping,
+      aspect: _controller.aspectFor(_controller.index),
     );
     if (shown) _miniActive = true;
   }
@@ -1323,11 +1351,12 @@ class _HudLayout extends StatelessWidget {
       );
     }
     final faded = Opacity(opacity: op.clamp(0.0, 1.0), child: child);
-    // 播放中常驻层：只让进度条与右侧按钮栏可点，其它放行给视频层手势。
+    // 播放中常驻层：只让顶栏（推荐/精选切换）、进度条与右侧按钮栏可点，其它放行给视频层手势。
     if (!paused &&
         !_editor &&
         id != 'progress' &&
-        id != 'actionRail') {
+        id != 'actionRail' &&
+        id != 'topBar') {
       return IgnorePointer(child: faded);
     }
     return faded;
@@ -1363,7 +1392,7 @@ class _HudLayout extends StatelessWidget {
               'topBar',
               SafeArea(
                 bottom: false,
-                child: _TopBar(onOpenSearch: onOpenSearch),
+                child: _TopBar(controller: controller),
               ),
             ),
           ),
@@ -1438,52 +1467,56 @@ class _HudLayout extends StatelessWidget {
   }
 }
 
+/// 顶栏分区切换：推荐（竖屏为主）/ 精选（原混合列表）。Flutter 风格动画：文字颜色/粗细过渡 + 指示条动画缩放。
 class _TopBar extends StatelessWidget {
-  const _TopBar({required this.onOpenSearch});
+  const _TopBar({required this.controller});
 
-  final VoidCallback onOpenSearch;
+  final FeedController controller;
 
   @override
   Widget build(BuildContext context) {
+    final featured = controller.settings.feedTab == 'featured';
     return SizedBox(
       height: 46,
-      child: Stack(
-        alignment: Alignment.center,
+      child: Center(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _tabButton('推荐', !featured, () => controller.setFeedTab('recommend')),
+            const SizedBox(width: 26),
+            _tabButton('精选', featured, () => controller.setFeedTab('featured')),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _tabButton(String label, bool active, VoidCallback onTap) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: const [
-              Text('关注', style: TextStyle(color: Colors.white60, fontSize: 16)),
-              SizedBox(width: 22),
-              Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '推荐',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 17,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  SizedBox(height: 4),
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.all(Radius.circular(2)),
-                    ),
-                    child: SizedBox(width: 22, height: 3),
-                  ),
-                ],
-              ),
-            ],
+          AnimatedDefaultTextStyle(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            style: TextStyle(
+              color: active ? Colors.white : Colors.white60,
+              fontSize: active ? 17 : 16,
+              fontWeight: active ? FontWeight.w700 : FontWeight.w400,
+            ),
+            child: Text(label),
           ),
-          Positioned(
-            right: 4,
-            child: IconButton(
-              tooltip: '搜索',
-              onPressed: onOpenSearch,
-              icon: const Icon(Icons.search_rounded, color: Colors.white),
+          const SizedBox(height: 4),
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            width: active ? 22 : 0,
+            height: 3,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(2),
             ),
           ),
         ],

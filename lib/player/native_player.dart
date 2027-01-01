@@ -23,15 +23,18 @@ class NativeVideoPlayer {
 
   StreamSubscription<dynamic>? _subscription;
 
-  /// 悬浮小窗上的操作（like / expand / closed）。
-  void Function(String action)? onMiniAction;
+  /// 悬浮小窗上的操作（action + 附加参数，如 expand 的 index/positionMs）。
+  void Function(String action, Map<String, Object?> args)? onMiniAction;
 
   void attachEventStream() {
     _methods.setMethodCallHandler((call) async {
       if (call.method == 'miniAction') {
-        final args = call.arguments;
-        final action = args is Map ? '${args['action'] ?? ''}' : '';
-        if (action.isNotEmpty) onMiniAction?.call(action);
+        final raw = call.arguments;
+        final args = raw is Map
+            ? raw.map((k, v) => MapEntry<String, Object?>('$k', v))
+            : <String, Object?>{};
+        final action = '${args['action'] ?? ''}';
+        if (action.isNotEmpty) onMiniAction?.call(action, args);
       }
       return null;
     });
@@ -152,19 +155,24 @@ class NativeVideoPlayer {
     } catch (_) {}
   }
 
-  /// 显示后台悬浮小窗播放器；无权限/失败返回 false。
+  /// 显示后台悬浮小窗播放器（PlayerView 官方控件）；无权限/失败返回 false。
+  /// [items] 从当前视频开始的播放列表（url/title）；[loop] = 单个视频循环，否则播完自动下一条。
   Future<bool> showMiniPlayer({
-    required String url,
+    required List<Map<String, String>> items,
+    int startIndex = 0,
     required int positionMs,
     bool autoPlay = true,
-    String title = '',
+    bool loop = true,
+    double aspect = 16 / 9,
   }) async {
     try {
       return (await _methods.invokeMethod<bool>('showMiniPlayer', {
-            'url': url,
+            'items': items,
+            'startIndex': startIndex,
             'positionMs': positionMs,
             'autoPlay': autoPlay,
-            'title': title,
+            'loop': loop,
+            'aspect': aspect,
           })) ??
           false;
     } catch (_) {

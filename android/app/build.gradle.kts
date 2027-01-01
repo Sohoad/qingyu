@@ -123,6 +123,7 @@ flutter {
 
 dependencies {
     implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-ui:1.4.1")
     // 百度移动统计 SDK（本地 jar：Baidu_Mtj_android_4.0.11.1）
     implementation(files("libs/Baidu_Mtj_android_4.0.11.1.jar"))
     // StringFog xor 加解密实现（运行时解密 StringFog 加密后的字符串）

@@ -363,6 +363,25 @@ class FeedController extends ChangeNotifier {
     await reloadFeed();
   }
 
+  /// 顶栏切换「推荐 / 精选」：重置列表并重新拉流（当前 tab 会持久化，重启后恢复）。
+  Future<void> setFeedTab(String tab) async {
+    final next = tab == 'featured' ? 'featured' : 'recommend';
+    if (next == settings.feedTab) return;
+    await settings.setFeedTab(next);
+    player.log('feed tab -> $next');
+    _generation++;
+    _disposeAllPlayers();
+    _items = const <FeedItem>[];
+    _index = 0;
+    _hasFeed = false;
+    _feedCursor = '0';
+    await settings.setFeedCursor('0');
+    await reloadFeed();
+  }
+
+  /// 当前视频的最佳播放地址（悬浮小窗播放列表用）。
+  String videoUrlFor(FeedItem it) => _urlForItem(it);
+
   int _lastSkippedLow = 0;
 
   /// 推荐流低质过滤：点赞过低，或文案明显带 AI 生成标记。
@@ -406,6 +425,9 @@ class FeedController extends ChangeNotifier {
           ? 1 + (DateTime.now().millisecondsSinceEpoch ~/ 1000) % 60
           : 1;
       var skipped = 0;
+      // 推荐 tab 以竖屏为主（每批最多留 1 条横屏）；精选 tab 不过滤方向（沿用原列表逻辑）。
+      final recommendTab = settings.feedTab != 'featured';
+      var landscapeKept = 0;
       // 多翻几页攒够高赞视频（低赞/AI 在循环里过滤），再按点赞从高到低排序。
       while (pages < 8 + skipPages && collected.length < 8 && hasMore) {
         final page = await DouyinApi.fetchFeed(
@@ -430,11 +452,15 @@ class FeedController extends ChangeNotifier {
             _lastSkippedLow++;
             continue;
           }
+          if (recommendTab && item.width > item.height) {
+            if (landscapeKept >= 1) continue;
+            landscapeKept++;
+          }
           collected.add(item);
         }
       }
       player.log(
-          'reload pages=$pages skipped=$skipped skipPages=$skipPages collected=${collected.length} watched=${watched.length}');
+          'reload tab=${settings.feedTab} pages=$pages skipped=$skipped skipPages=$skipPages collected=${collected.length} watched=${watched.length}');
       var needBackfill = false;
       if (collected.isEmpty) {
         // 先降级显示第一页（保证有内容），后台继续翻页找没看过的。
@@ -573,6 +599,7 @@ class FeedController extends ChangeNotifier {
       _feedHasMore = page.hasMore;
       unawaited(settings.setFeedCursor(_feedCursor));
       final fresh = <FeedItem>[];
+      final recommendTab = settings.feedTab != 'featured';
       for (final item in page.items) {
         if (!_seenIds.add(item.id)) continue;
         // 已播过的（播放历史）直接过滤，除非用户手动从历史里点播。
@@ -581,6 +608,8 @@ class FeedController extends ChangeNotifier {
           _lastSkippedLow++;
           continue;
         }
+        // 推荐 tab 后续页也只收竖屏；精选 tab 不过滤方向。
+        if (recommendTab && item.width > item.height) continue;
         fresh.add(item);
       }
       player.log(

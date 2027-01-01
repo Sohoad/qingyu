@@ -10,11 +10,9 @@ import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.SurfaceView
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
@@ -23,31 +21,49 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
+import kotlin.math.min
 
-/// 后台悬浮小窗播放器：系统悬浮窗（TYPE_APPLICATION_OVERLAY）+ 独立 ExoPlayer。
-/// 控件：播放/暂停、点赞（回调 Flutter）、展开（回到 App）、关闭。标题条可拖动。
+/// 后台悬浮小窗：系统悬浮窗 + ExoPlayer 官方 PlayerView 控制条（不手绘按钮）。
+/// 播放列表从当前视频开始，loop=单个视频循环（用户设置）；否则播完自动切下一条。
 @OptIn(UnstableApi::class)
 class MiniPlayer(
     private val context: Context,
-    private val onLike: () -> Unit,
-    private val onExpand: () -> Unit,
-    private val onClosed: () -> Unit,
+    private val onExpand: (Int, Long) -> Unit,
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var root: FrameLayout? = null
     private var player: ExoPlayer? = null
-    private var playBtn: TextView? = null
+    private var titleView: TextView? = null
+    private var titles: List<String> = emptyList()
 
     val isShowing: Boolean get() = root != null
 
-    @SuppressLint("ClickableViewAccessibility")
-    fun show(url: String, positionMs: Long, autoPlay: Boolean, title: String) {
+    @SuppressLint("ClickableViewAccessibility", "SetTextI18n")
+    fun show(
+        items: List<Pair<String, String>>,
+        startIndex: Int,
+        positionMs: Long,
+        autoPlay: Boolean,
+        loop: Boolean,
+        aspect: Double,
+    ) {
         hide()
+        if (items.isEmpty()) return
+        titles = items.map { it.second }
         val dm = context.resources.displayMetrics
         val density = dm.density
         fun dp(v: Int) = (v * density).toInt()
-        val w = (dm.widthPixels * 0.52f).toInt().coerceAtLeast(dp(200))
-        val h = (w * 16 / 9).coerceAtMost((dm.heightPixels * 0.45f).toInt())
+        val safeAspect = if (aspect > 0.2 && aspect < 5.0) aspect else 16.0 / 9.0
+        val w: Int
+        val h: Int
+        if (safeAspect >= 1.0) {
+            w = (dm.widthPixels * 0.56f).toInt().coerceAtLeast(dp(220))
+            h = (w / safeAspect).toInt().coerceAtLeast(dp(140))
+        } else {
+            h = min((dm.heightPixels * 0.46f).toInt(), dp(360))
+            w = (h * safeAspect).toInt().coerceAtLeast(dp(150))
+        }
         val container = FrameLayout(context).apply {
             background = GradientDrawable().apply {
                 cornerRadius = dp(14).toFloat()
@@ -55,43 +71,51 @@ class MiniPlayer(
             }
             clipToOutline = true
         }
-        val surfaceView = SurfaceView(context)
-        container.addView(surfaceView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        val titleView = TextView(context).apply {
-            text = title.ifEmpty { "正在播放" }
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setDefaultRequestProperties(
+                mapOf(
+                    "Referer" to "https://www.douyin.com/",
+                    "Origin" to "https://www.douyin.com",
+                    "Accept" to "*/*",
+                    "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
+                ),
+            )
+            .setAllowCrossProtocolRedirects(true)
+        val exo = ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .build()
+        val start = startIndex.coerceIn(0, items.size - 1)
+        exo.setMediaItems(items.map { MediaItem.fromUri(it.first) }, start, if (positionMs > 0) positionMs else 0L)
+        exo.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        exo.prepare()
+        exo.playWhenReady = autoPlay
+        val playerView = PlayerView(context).apply {
+            player = exo
+            useController = true
+            controllerAutoShow = true
+            controllerShowTimeoutMs = 3000
+            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+            setShutterBackgroundColor(Color.BLACK)
+        }
+        container.addView(playerView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // 顶部拖动条（透明细条：拖动移动窗口，点击回到 App）
+        val strip = TextView(context).apply {
+            text = titles.getOrElse(start) { "正在播放" }
             setTextColor(Color.WHITE)
-            textSize = 11f
+            textSize = 10f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            setBackgroundColor(Color.parseColor("#80000000"))
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            setBackgroundColor(Color.parseColor("#66000000"))
         }
-        container.addView(titleView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
-        val bar = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Color.parseColor("#99000000"))
-            gravity = Gravity.CENTER
-}
-        fun mkBtn(t: String, cb: () -> Unit): TextView = TextView(context).apply {
-            text = t
-            setTextColor(Color.WHITE)
-            textSize = 16f
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            setOnClickListener { cb() }
-        }
-        val toggle = mkBtn(if (autoPlay) "⏸" else "▶") { togglePlay() }
-        val like = mkBtn("❤") { onLike() }
-        val expand = mkBtn("⤢") { onExpand() }
-        val close = mkBtn("✕") {
-            hide()
-            onClosed()
-        }
-        bar.addView(toggle)
-        bar.addView(like)
-        bar.addView(expand)
-        bar.addView(close)
-        container.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        titleView = strip
+        container.addView(strip, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(22), Gravity.TOP))
+        exo.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val idx = exo.currentMediaItemIndex
+                strip.text = titles.getOrElse(idx) { "正在播放" }
+            }
+        })
         val lp = WindowManager.LayoutParams(
             w,
             h,
@@ -108,57 +132,46 @@ class MiniPlayer(
         var downY = 0f
         var startX = 0
         var startY = 0
-        titleView.setOnTouchListener { _, ev ->
+        var moved = false
+        strip.setOnTouchListener { _, ev ->
             when (ev.action) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = ev.rawX
                     downY = ev.rawY
                     startX = lp.x
                     startY = lp.y
+                    moved = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    lp.x = startX - (ev.rawX - downX).toInt()
-                    lp.y = startY + (ev.rawY - downY).toInt()
+                    val dx = ev.rawX - downX
+                    val dy = ev.rawY - downY
+                    if (dx * dx + dy * dy > 16f) moved = true
+                    lp.x = startX - dx.toInt()
+                    lp.y = startY + dy.toInt()
                     try {
                         windowManager.updateViewLayout(container, lp)
                     } catch (_: Throwable) {
                     }
                     true
                 }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        val idx = exo.currentMediaItemIndex
+                        val pos = exo.currentPosition
+                        hide()
+                        onExpand(idx, pos)
+                    }
+                    true
+                }
                 else -> true
             }
         }
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setDefaultRequestProperties(
-                mapOf(
-                    "Referer" to "https://www.douyin.com/",
-                    "Origin" to "https://www.douyin.com",
-                    "Accept" to "*/*",
-                    "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
-                ),
-            )
-            .setAllowCrossProtocolRedirects(true)
-        val exo = ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
-            .build()
-        exo.repeatMode = Player.REPEAT_MODE_ONE
-        exo.setVideoSurfaceView(surfaceView)
-        exo.setMediaItem(MediaItem.fromUri(url))
-        exo.prepare()
-        if (positionMs > 0) exo.seekTo(positionMs)
-        exo.playWhenReady = autoPlay
-        exo.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                toggle.text = if (isPlaying) "⏸" else "▶"
-            }
-        })
         player = exo
         root = container
-        playBtn = toggle
         try {
             windowManager.addView(container, lp)
-            Log.i("qingyuPlayer", "mini shown ${w}x${h} pos=$positionMs autoPlay=$autoPlay")
+            Log.i("qingyuPlayer", "mini shown ${w}x${h} items=${items.size} start=$start pos=$positionMs autoPlay=$autoPlay loop=$loop")
         } catch (t: Throwable) {
             Log.w("qingyuPlayer", "mini addView failed: ${t.message}")
             exo.release()
@@ -167,19 +180,11 @@ class MiniPlayer(
         }
     }
 
-    private fun togglePlay() {
-        val p = player ?: return
-        if (p.playWhenReady) p.pause() else p.play()
-    }
-
     fun hide() {
         val p = player
         player = null
         try {
-            if (p != null) {
-                p.setVideoSurfaceView(null)
-                p.release()
-            }
+            if (p != null) p.release()
         } catch (_: Throwable) {
         }
         val v = root

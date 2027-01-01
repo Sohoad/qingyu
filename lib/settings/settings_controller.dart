@@ -83,7 +83,8 @@ class SettingsController extends ChangeNotifier {
         _resumePosMs = _prefs.getInt(_resumePosKey) ?? 0,
         _hideBarsWhenPlaying = _prefs.getBool(_hideBarsKey) ?? true,
         _showBarsWhenPaused = _prefs.getBool(_showBarsKey) ?? true,
-        _miniPlayerEnabled = _prefs.getBool(_miniPlayerKey) ?? false;
+        _miniPlayerEnabled = _prefs.getBool(_miniPlayerKey) ?? false,
+        _feedTab = _prefs.getString(_feedTabKey) ?? 'recommend';
 
   static const String _scaleKey = 'video_scale_mode';
   static const String _qualityKey = 'video_quality';
@@ -107,6 +108,7 @@ class SettingsController extends ChangeNotifier {
   static const String _hideBarsKey = 'hide_bars_when_playing';
   static const String _showBarsKey = 'show_bars_when_paused';
   static const String _miniPlayerKey = 'mini_player_enabled';
+  static const String _feedTabKey = 'feed_tab_v1';
 
   /// 默认播放倍率的常规档位（显示两位小数）。
   static const List<double> playbackSpeedOptions = <double>[
@@ -145,6 +147,7 @@ class SettingsController extends ChangeNotifier {
   bool _hideBarsWhenPlaying;
   bool _showBarsWhenPaused;
   bool _miniPlayerEnabled;
+  String _feedTab;
 
   VideoScaleMode get scaleMode => _scaleMode;
   VideoQuality get quality => _quality;
@@ -198,6 +201,17 @@ class SettingsController extends ChangeNotifier {
     _showBarsWhenPaused = v;
     notifyListeners();
     await _prefs.setBool(_showBarsKey, v);
+  }
+
+  /// 顶栏分区：recommend（推荐，竖屏为主）/ featured（精选，混合列表）。
+  String get feedTab => _feedTab == 'featured' ? 'featured' : 'recommend';
+
+  Future<void> setFeedTab(String v) async {
+    final tab = v == 'featured' ? 'featured' : 'recommend';
+    if (tab == _feedTab) return;
+    _feedTab = tab;
+    notifyListeners();
+    await _prefs.setString(_feedTabKey, tab);
   }
 
   /// 后台悬浮小窗播放（切到后台用系统悬浮窗继续播放，需悬浮窗权限）。
