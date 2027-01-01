@@ -239,13 +239,17 @@ class DouyinClient(context: Context) {
         executor.execute {
             try {
                 bootstrapCookiesIfNeeded()
-                // 推荐流仍走 /aweme/v1/web/follow/feed/（竖屏为主；tab/feed 实测全是横屏，不再首选）；
-                // 它没数据时再退回 /aweme/v1/web/tab/feed/。
+                // 主推荐流：/aweme/v1/web/follow/feed/（竖屏为主；tab/feed 实测登录前后都基本是横屏，只作兜底）；
+                // 首次/重装时由 Dart 侧随机跳过前几页 + 起始 refresh_index 随机，避免每次同一批。
                 val params = commonParams()
                 params["count"] = count.toString()
                 params["cursor"] = cursor.ifBlank { "0" }
-                // 每次请求带不同 refresh_index（Dart 侧按页递增/随机起始），避免总是同一批。
                 params["refresh_index"] = refreshIndex.coerceAtLeast(1).toString()
+                params["pull_type"] = "0"
+                params["level"] = "0"
+                params["aweme_ids"] = ""
+                params["room_ids"] = ""
+                params["pc_client_type"] = "3"
                 signedRequest(
                     "/aweme/v1/web/follow/feed/",
                     "https://www.douyin.com/follow",
@@ -429,8 +433,10 @@ class DouyinClient(context: Context) {
             var commerce = 0
             val types = HashSet<String>()
             val likes = ArrayList<Int>()
+            val ids = ArrayList<String>()
             for (aw in awemes) {
                 aw.optJSONObject("statistics")?.let { likes.add(it.optInt("digg_count")) }
+                if (ids.size < 6) ids.add(aw.optString("aweme_id"))
                 val v = aw.optJSONObject("video")
                 if (v != null) {
                     val w = v.optInt("width")
@@ -464,7 +470,7 @@ class DouyinClient(context: Context) {
                 }
             }
             log("$tag adscan rawAd=$rawAd isAds=$isAds adSource=$adSource promotions=$promotions commerce=$commerce types=$types")
-            log("$tag likes=$likes")
+            log("$tag likes=$likes ids=$ids")
             if (adSamples.isNotEmpty()) log("$tag adsamples $adSamples")
         } catch (t: Throwable) {
             log("$tag stats failed: ${t.message}")

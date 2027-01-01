@@ -82,7 +82,8 @@ class SettingsController extends ChangeNotifier {
         _resumeId = _prefs.getString(_resumeIdKey) ?? '',
         _resumePosMs = _prefs.getInt(_resumePosKey) ?? 0,
         _hideBarsWhenPlaying = _prefs.getBool(_hideBarsKey) ?? true,
-        _showBarsWhenPaused = _prefs.getBool(_showBarsKey) ?? true;
+        _showBarsWhenPaused = _prefs.getBool(_showBarsKey) ?? true,
+        _miniPlayerEnabled = _prefs.getBool(_miniPlayerKey) ?? false;
 
   static const String _scaleKey = 'video_scale_mode';
   static const String _qualityKey = 'video_quality';
@@ -105,6 +106,7 @@ class SettingsController extends ChangeNotifier {
   static const String _resumePosKey = 'resume_play_pos_ms_v1';
   static const String _hideBarsKey = 'hide_bars_when_playing';
   static const String _showBarsKey = 'show_bars_when_paused';
+  static const String _miniPlayerKey = 'mini_player_enabled';
 
   /// 默认播放倍率的常规档位（显示两位小数）。
   static const List<double> playbackSpeedOptions = <double>[
@@ -142,6 +144,7 @@ class SettingsController extends ChangeNotifier {
   int _resumePosMs;
   bool _hideBarsWhenPlaying;
   bool _showBarsWhenPaused;
+  bool _miniPlayerEnabled;
 
   VideoScaleMode get scaleMode => _scaleMode;
   VideoQuality get quality => _quality;
@@ -195,6 +198,16 @@ class SettingsController extends ChangeNotifier {
     _showBarsWhenPaused = v;
     notifyListeners();
     await _prefs.setBool(_showBarsKey, v);
+  }
+
+  /// 后台悬浮小窗播放（切到后台用系统悬浮窗继续播放，需悬浮窗权限）。
+  bool get miniPlayerEnabled => _miniPlayerEnabled;
+
+  Future<void> setMiniPlayerEnabled(bool v) async {
+    if (v == _miniPlayerEnabled) return;
+    _miniPlayerEnabled = v;
+    notifyListeners();
+    await _prefs.setBool(_miniPlayerKey, v);
   }
 
   /// 上次播放的视频 id 与进度（关闭 App 再打开接着播）。

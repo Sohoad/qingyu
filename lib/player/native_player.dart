@@ -23,7 +23,18 @@ class NativeVideoPlayer {
 
   StreamSubscription<dynamic>? _subscription;
 
+  /// 悬浮小窗上的操作（like / expand / closed）。
+  void Function(String action)? onMiniAction;
+
   void attachEventStream() {
+    _methods.setMethodCallHandler((call) async {
+      if (call.method == 'miniAction') {
+        final args = call.arguments;
+        final action = args is Map ? '${args['action'] ?? ''}' : '';
+        if (action.isNotEmpty) onMiniAction?.call(action);
+      }
+      return null;
+    });
     _subscription ??= _eventsChannel.receiveBroadcastStream().listen(
       (dynamic event) {
         if (event is Map) {
@@ -123,6 +134,48 @@ class NativeVideoPlayer {
     } on PlatformException {
       return null;
     }
+  }
+
+  /// 是否已授予「显示在其他应用上层」权限（系统悬浮窗）。
+  Future<bool> hasOverlayPermission() async {
+    try {
+      return (await _methods.invokeMethod<bool>('hasOverlayPermission')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 打开系统悬浮窗权限设置页。
+  Future<void> requestOverlayPermission() async {
+    try {
+      await _methods.invokeMethod<void>('requestOverlayPermission');
+    } catch (_) {}
+  }
+
+  /// 显示后台悬浮小窗播放器；无权限/失败返回 false。
+  Future<bool> showMiniPlayer({
+    required String url,
+    required int positionMs,
+    bool autoPlay = true,
+    String title = '',
+  }) async {
+    try {
+      return (await _methods.invokeMethod<bool>('showMiniPlayer', {
+            'url': url,
+            'positionMs': positionMs,
+            'autoPlay': autoPlay,
+            'title': title,
+          })) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> hideMiniPlayer() async {
+    try {
+      await _methods.invokeMethod<void>('hideMiniPlayer');
+    } catch (_) {}
   }
 
   /// 原生 logcat 打点（tag qingyuFeed），release 包也能看到。

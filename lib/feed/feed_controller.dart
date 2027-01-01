@@ -401,13 +401,16 @@ class FeedController extends ChangeNotifier {
       final skipPages = freshStart
           ? 1 + (DateTime.now().millisecondsSinceEpoch ~/ 1000) % 3
           : 0;
+      // 每次启动/重装的起始 refresh_index 也不一样（桌面推荐流按它翻新）。
+      final baseRefresh = freshStart
+          ? 1 + (DateTime.now().millisecondsSinceEpoch ~/ 1000) % 60
+          : 1;
       var skipped = 0;
       // 多翻几页攒够高赞视频（低赞/AI 在循环里过滤），再按点赞从高到低排序。
       while (pages < 8 + skipPages && collected.length < 8 && hasMore) {
-        final prevCursor = cursor;
         final page = await DouyinApi.fetchFeed(
           count: 20,
-          refreshIndex: 1 + pages,
+          refreshIndex: baseRefresh + pages,
           cursor: cursor,
         );
         if (page.items.isEmpty) break;
@@ -417,7 +420,6 @@ class FeedController extends ChangeNotifier {
         if (skipped < skipPages) {
           skipped++;
           player.log('reload skip page=$skipped/$skipPages (fresh start)');
-          if (cursor == prevCursor) break;
           continue;
         }
         if (firstPage.isEmpty) firstPage = page.items;
@@ -430,7 +432,6 @@ class FeedController extends ChangeNotifier {
           }
           collected.add(item);
         }
-        if (cursor == prevCursor) break;
       }
       player.log(
           'reload pages=$pages skipped=$skipped skipPages=$skipPages collected=${collected.length} watched=${watched.length}');
@@ -596,7 +597,7 @@ class FeedController extends ChangeNotifier {
           await _loadMore(retries: 0, chain: chain + 1);
           return;
         }
-      } else if (_feedHasMore && retries < 8 && cursorChanged) {
+      } else if (_feedHasMore && retries < 8) {
         _loadingMore = false;
         await _loadMore(retries: retries + 1);
         return;
@@ -836,6 +837,11 @@ class FeedController extends ChangeNotifier {
     notifyListeners();
     final playerId = _currentPlayerId;
     if (playerId != null) await player.pause(playerId);
+  }
+
+  /// 清除「系统暂停」标记（例如用户主动关掉悬浮小窗），返回 App 后保持暂停。
+  void clearSystemPauseFlag() {
+    _pausedBySystem = false;
   }
 
   Future<void> resumeFromSystem() async {

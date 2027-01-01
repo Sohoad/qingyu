@@ -29,6 +29,15 @@ class CommentPage {
   final int total;
 }
 
+/// 发评论接口的结果（ok / 服务端原因 / 服务端返回的新评论）。
+class PublishResult {
+  const PublishResult({required this.ok, this.message = '', this.comment});
+
+  final bool ok;
+  final String message;
+  final FeedComment? comment;
+}
+
 /// 抖音数据层（Kotlin 侧 qingyu/douyin 通道）：Cookie 存取 + 推荐流。
 class DouyinApi {
   static const MethodChannel _channel = MethodChannel('qingyu/douyin');
@@ -132,7 +141,8 @@ class DouyinApi {
   }
 
   /// 发表评论/回复：/aweme/v1/web/comment/publish/
-  static Future<bool> publishComment(
+  /// 返回 ok / 服务端消息 / 服务端回传的新评论对象（用于本地立即插入评论列表）。
+  static Future<PublishResult> publishComment(
     String awemeId,
     String text, {
     String replyId = '',
@@ -145,9 +155,23 @@ class DouyinApi {
         'replyId': replyId,
         'replyToReplyId': replyToReplyId,
       });
-      return _interactionOk(raw);
+      final ok = _interactionOk(raw);
+      FeedComment? created;
+      if (raw != null && raw.isNotEmpty) {
+        try {
+          final d = jsonDecode(raw);
+          if (d is Map && d['comment'] is Map) {
+            created = _parseCommentEntry(Map<String, dynamic>.from(d['comment'] as Map));
+          }
+        } catch (_) {}
+      }
+      return PublishResult(
+        ok: ok,
+        message: lastActionMessage,
+        comment: created,
+      );
     } catch (_) {
-      return false;
+      return const PublishResult(ok: false, message: '请求异常');
     }
   }
 
@@ -232,23 +256,8 @@ class DouyinApi {
       for (final entry in list) {
         if (entry is! Map) continue;
         final m = Map<String, dynamic>.from(entry);
-        final user = _map(m['user']);
-        // 保留原始 [表情] 记号，渲染时按表情表显示贴纸 / 回退 Emoji。
-        final text = '${m['text'] ?? ''}'.trim();
-        if (text.isEmpty) continue;
-        final avatar = _firstUrl(user['avatar_thumb']);
-        result.add(FeedComment(
-          name: '${user['nickname'] ?? '用户'}',
-          text: text,
-          likes: _intOf(m['digg_count']),
-          avatarUrl: avatar,
-          cid: '${m['cid'] ?? ''}',
-          replyTotal: _intOf(m['reply_comment_total']),
-          createTime: _intOf(m['create_time']),
-          ipLabel: _commentIpLabel(m),
-          isAuthor: m['is_author'] == 1 || m['is_author'] == true,
-          images: _commentImages(m),
-        ));
+        final c = _parseCommentEntry(m);
+        if (c != null) result.add(c);
       }
     }
     final hasMoreRaw = decoded['has_more'];
@@ -262,6 +271,26 @@ class DouyinApi {
       cursor: cursor,
       hasMore: hasMore,
       total: total,
+    );
+  }
+
+  /// 单条评论 JSON → FeedComment（评论列表 / 回复列表 / 发表评论返回共用）。
+  static FeedComment? _parseCommentEntry(Map<String, dynamic> m) {
+    final user = _map(m['user']);
+    // 保留原始 [表情] 记号，渲染时按表情表显示贴纸 / 回退 Emoji。
+    final text = '${m['text'] ?? ''}'.trim();
+    if (text.isEmpty) return null;
+    return FeedComment(
+      name: '${user['nickname'] ?? '用户'}',
+      text: text,
+      likes: _intOf(m['digg_count']),
+      avatarUrl: _firstUrl(user['avatar_thumb']),
+      cid: '${m['cid'] ?? ''}',
+      replyTotal: _intOf(m['reply_comment_total']),
+      createTime: _intOf(m['create_time']),
+      ipLabel: _commentIpLabel(m),
+      isAuthor: m['is_author'] == 1 || m['is_author'] == true,
+      images: _commentImages(m),
     );
   }
 

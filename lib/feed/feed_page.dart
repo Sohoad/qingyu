@@ -40,6 +40,8 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
   bool? _lastLandscape;
   int _lastJumpToken = 0;
   bool _panelOpen = false;
+  bool _bgHandled = false;
+  bool _miniActive = false;
 
   FeedController get _controller => widget.controller;
 
@@ -49,6 +51,16 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
     _pageController = PageController();
     WidgetsBinding.instance.addObserver(this);
     _controller.addListener(_onControllerChanged);
+    NativeVideoPlayer.instance.onMiniAction = (action) {
+      if (!mounted) return;
+      if (action == 'like') {
+        if (_controller.hasFeed) unawaited(_controller.toggleLike(_controller.current));
+      } else if (action == 'closed') {
+        // 用户主动关掉小窗：回到 App 时保持暂停。
+        _miniActive = false;
+        _controller.clearSystemPauseFlag();
+      }
+    };
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _controller.init();
       _syncSystemUi();
@@ -136,14 +148,44 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
     switch (state) {
       case AppLifecycleState.resumed:
         _everResumed = true;
+        _bgHandled = false;
+        if (_miniActive) {
+          _miniActive = false;
+          unawaited(NativeVideoPlayer.instance.hideMiniPlayer());
+        }
         _controller.resumeFromSystem();
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
-        if (_everResumed) _controller.pauseBySystem();
+        if (_everResumed && !_bgHandled) {
+          final wasPlaying =
+              !_controller.paused && _controller.error == null && _controller.hasFeed;
+          unawaited(_enterBackground(wasPlaying));
+        }
       case AppLifecycleState.inactive:
       case AppLifecycleState.detached:
         break;
     }
+  }
+
+  /// 退到后台：先立刻暂停应用内播放；若开启了「后台悬浮小窗」且有悬浮窗权限，
+  /// 则用系统悬浮小窗接着播（独立播放器），否则保持暂停。
+  Future<void> _enterBackground(bool wasPlaying) async {
+    if (_bgHandled) return;
+    _bgHandled = true;
+    _controller.pauseBySystem();
+    final s = _controller.settings;
+    if (!s.miniPlayerEnabled || !_controller.hasFeed) return;
+    final p = NativeVideoPlayer.instance;
+    if (!await p.hasOverlayPermission()) return;
+    final url = _controller.currentUrl;
+    if (url.isEmpty) return;
+    final shown = await p.showMiniPlayer(
+      url: url,
+      positionMs: _controller.position.inMilliseconds,
+      autoPlay: wasPlaying,
+      title: _controller.current.author,
+    );
+    if (shown) _miniActive = true;
   }
 
   @override
@@ -2257,6 +2299,8 @@ class _CommentsSheetState extends State<_CommentsSheet> {
   Animation<double>? _routeAnim;
   final FocusNode _inputFocus = FocusNode();
   final Set<String> _likedComments = <String>{};
+  /// 刚发布成功、还没出现在服务端列表里的本地评论（刷新时保留在顶部）。
+  final List<FeedComment> _localPosted = <FeedComment>[];
   FeedComment? _replyTarget;
 
   /// 回复的是二级回复时，记录它所属的一级评论 cid。
@@ -2328,6 +2372,24 @@ class _CommentsSheetState extends State<_CommentsSheet> {
         _comments
           ..clear()
           ..addAll(page.comments);
+        // 保留本地刚发成功的评论（服务端入库有延迟；已出现在列表里就移除本地副本）。
+        if (_localPosted.isNotEmpty) {
+          final ids = _comments
+              .map((e) => e.cid)
+              .where((e) => e.isNotEmpty)
+              .toSet();
+          final keys = _comments.map((e) => '${e.name}|${e.text}').toSet();
+          final keep = <FeedComment>[];
+          for (final l in _localPosted) {
+            final dup = (l.cid.isNotEmpty && ids.contains(l.cid)) ||
+                keys.contains('${l.name}|${l.text}');
+            if (!dup) keep.add(l);
+          }
+          _localPosted
+            ..clear()
+            ..addAll(keep);
+          if (keep.isNotEmpty) _comments.insertAll(0, keep);
+        }
         _cursor = page.cursor;
         _hasMore = page.hasMore && page.comments.isNotEmpty;
         _total = page.total > 0 ? page.total : widget.item.commentCount;
@@ -2429,11 +2491,9 @@ class _CommentsSheetState extends State<_CommentsSheet> {
     final target = _replyTarget;
     final toReply = _replyParentId.isNotEmpty && target != null;
     setState(() => _sending = true);
-    final ok = await DouyinApi.publishComment(
+    final res = await DouyinApi.publishComment(
       widget.item.id,
       text,
-      // 回复一级评论：reply_id = 评论 cid；回复二级回复：reply_id = 一级评论 cid，
-      // reply_to_reply_id = 被回复的那条回复 cid。
       replyId: target == null
           ? ''
           : (toReply ? _replyParentId : target.cid),
@@ -2442,21 +2502,71 @@ class _CommentsSheetState extends State<_CommentsSheet> {
     if (!mounted) return;
     setState(() => _sending = false);
     widget.controller.player.log(
-        'publishComment ok=$ok msg=${DouyinApi.lastActionMessage} replyId=${target?.cid ?? ''}');
-    if (!ok) {
-      final why = DouyinApi.lastActionMessage.isEmpty
+        'publishComment ok=${res.ok} msg=${res.message} replyId=${target?.cid ?? ''}');
+    if (!res.ok) {
+      final why = res.message.isEmpty
           ? '需要登录 Cookie 或互动安全凭据（bd-ticket-guard）'
-          : DouyinApi.lastActionMessage;
+          : res.message;
       _toast('评论发送失败：$why');
       return;
     }
     _input.clear();
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final local = (res.comment != null && res.comment!.text.isNotEmpty)
+        ? res.comment!
+        : FeedComment(
+            name: '我',
+            text: text,
+            likes: 0,
+            cid: 'local_$nowSec',
+            createTime: nowSec,
+          );
+    final parentCid =
+        toReply ? _replyParentId : (target != null ? target.cid : '');
     setState(() {
       _replyTarget = null;
       _replyParentId = '';
+      if (target == null) {
+        // 一级评论：本地立刻插到最前面，不等服务端刷新。
+        _localPosted.insert(0, local);
+        _comments.insert(0, local);
+        _total += 1;
+      } else {
+        // 回复：插到对应一级评论的回复列表并展开。
+        final list = List<FeedComment>.from(
+            _replies[parentCid] ?? const <FeedComment>[]);
+        list.insert(0, local);
+        _replies[parentCid] = list;
+        _repliesOpen.add(parentCid);
+        _repliesEnd.remove(parentCid);
+        final idx = _comments.indexWhere((c) => c.cid == parentCid);
+        if (idx >= 0) {
+          final old = _comments[idx];
+          _comments[idx] = FeedComment(
+            name: old.name,
+            text: old.text,
+            likes: old.likes,
+            avatarUrl: old.avatarUrl,
+            cid: old.cid,
+            replyTotal: old.replyTotal + 1,
+            createTime: old.createTime,
+            ipLabel: old.ipLabel,
+            isAuthor: old.isAuthor,
+            images: old.images,
+          );
+        }
+      }
     });
     _toast(target == null ? '评论已发布' : '已回复 @${target.name}');
-    unawaited(_loadFirst());
+    if (_scroll.hasClients) {
+      unawaited(_scroll.animateTo(0,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut));
+    }
+    // 等服务端入库后再刷新一次（刷新会保留本地已插入的评论）。
+    Future<void>.delayed(const Duration(milliseconds: 1500), () {
+      if (mounted) unawaited(_loadFirst());
+    });
   }
 
   /// 点击评论正文：开始回复这条一级评论。

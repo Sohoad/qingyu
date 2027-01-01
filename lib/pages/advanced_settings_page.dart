@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../feed/feed_controller.dart';
 import '../feed/feed_page.dart' show LayoutEditorPage;
+import '../player/native_player.dart';
 import '../player/video_quality.dart';
 import '../settings/settings_controller.dart';
 import '../widgets/ambient_backdrop.dart';
@@ -492,6 +493,27 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
                     style: TextStyle(color: Colors.white38, fontSize: 11)),
                 value: s.showBarsWhenPaused,
                 onChanged: s.setShowBarsWhenPaused,
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('后台悬浮小窗播放',
+                    style: TextStyle(color: Colors.white, fontSize: 14)),
+                subtitle: const Text('切到后台后用系统悬浮小窗继续播放（需悬浮窗权限）',
+                    style: TextStyle(color: Colors.white38, fontSize: 11)),
+                value: s.miniPlayerEnabled,
+                onChanged: (v) async {
+                  await s.setMiniPlayerEnabled(v);
+                  if (v) {
+                    final p = NativeVideoPlayer.instance;
+                    final ok = await p.hasOverlayPermission();
+                    if (!ok) {
+                      await p.requestOverlayPermission();
+                      if (mounted) {
+                        showTopToast(context, '请在系统设置里允许「显示在其他应用上层」');
+                      }
+                    }
+                  }
+                },
               ),
               const Divider(height: 20, color: Colors.white12),
               _sectionTitle('长按分区（3 × 3）'),

@@ -36,8 +36,10 @@ class NativeVideoPlugin :
     private val thumbnails = ThumbnailProvider()
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var bandwidthMeter: DefaultBandwidthMeter? = null
+    private var miniPlayer: MiniPlayer? = null
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        instance = this
         appContext = binding.applicationContext
         textureRegistry = binding.textureRegistry
         bandwidthMeter = DefaultBandwidthMeter.Builder(binding.applicationContext).build()
@@ -52,6 +54,12 @@ class NativeVideoPlugin :
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         methodChannel?.setMethodCallHandler(null)
         eventChannel?.setStreamHandler(null)
+        try {
+            miniPlayer?.hide()
+        } catch (_: Throwable) {
+        }
+        miniPlayer = null
+        if (instance === this) instance = null
         players.values.toList().forEach { it.dispose() }
         players.clear()
         eventSink = null
@@ -59,6 +67,30 @@ class NativeVideoPlugin :
         eventChannel = null
         textureRegistry = null
         appContext = null
+    }
+
+    private fun bringAppToFront(ctx: Context) {
+        try {
+            val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName) ?: return
+            launch.addFlags(
+                android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                    android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            )
+            ctx.startActivity(launch)
+        } catch (t: Throwable) {
+            Log.w("qingyuPlayer", "bringAppToFront failed: ${t.message}")
+        }
+    }
+
+    /** 退到后台时立刻暂停所有应用内播放器（悬浮小窗用独立播放器，不受影响）。 */
+    fun pauseAllForBackground() {
+        for (p in players.values) {
+            try {
+                p.pause()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -122,6 +154,71 @@ class NativeVideoPlugin :
                             Log.w("qingyuThumb", "result failed: ${t.message}")
                         }
                     }
+                }
+                return
+            }
+            "hasOverlayPermission" -> {
+                val ctx = appContext
+                result.success(ctx != null && android.provider.Settings.canDrawOverlays(ctx))
+                return
+            }
+            "requestOverlayPermission" -> {
+                try {
+                    val ctx = appContext
+                    if (ctx != null) {
+                        val i = android.content.Intent(
+                            android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            android.net.Uri.parse("package:${ctx.packageName}"),
+                        )
+                        i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        ctx.startActivity(i)
+                    }
+                } catch (t: Throwable) {
+                    Log.w("qingyuPlayer", "requestOverlayPermission failed: ${t.message}")
+                }
+                result.success(null)
+                return
+            }
+            "isMiniPlayerShown" -> {
+                result.success(miniPlayer?.isShowing ?: false)
+                return
+            }
+            "hideMiniPlayer" -> {
+                try {
+                    miniPlayer?.hide()
+                } catch (_: Throwable) {
+                }
+                result.success(null)
+                return
+            }
+            "showMiniPlayer" -> {
+                val ctx = appContext
+                val url = call.argument<String>("url") ?: ""
+                val pos = call.argument<Number>("positionMs")?.toLong() ?: 0L
+                val autoPlay = call.argument<Boolean>("autoPlay") ?: true
+                val title = call.argument<String>("title") ?: ""
+                if (ctx == null || url.isBlank() || !android.provider.Settings.canDrawOverlays(ctx)) {
+                    result.success(false)
+                    return
+                }
+                try {
+                    if (miniPlayer == null) {
+                        miniPlayer = MiniPlayer(
+                            ctx,
+                            onLike = { methodChannel?.invokeMethod("miniAction", mapOf("action" to "like")) },
+                            onExpand = {
+                                miniPlayer?.hide()
+                                bringAppToFront(ctx)
+                                methodChannel?.invokeMethod("miniAction", mapOf("action" to "expand"))
+                            },
+                            onClosed = { methodChannel?.invokeMethod("miniAction", mapOf("action" to "closed")) },
+                        )
+                    }
+                    miniPlayer?.show(url, pos, autoPlay, title)
+                    result.success(miniPlayer?.isShowing ?: false)
+                } catch (t: Throwable) {
+                    Log.w("qingyuPlayer", "showMiniPlayer failed: ${t.message}")
+                    result.success(false)
                 }
                 return
             }
@@ -189,5 +286,17 @@ class NativeVideoPlugin :
     companion object {
         const val CHANNEL_METHODS = "qingyu/player"
         const val CHANNEL_EVENTS = "qingyu/player_events"
+
+        @Volatile
+        var instance: NativeVideoPlugin? = null
+
+        /** Activity onStop 时调用：应用内所有播放器立刻暂停。 */
+        @JvmStatic
+        fun onAppBackground() {
+            try {
+                instance?.pauseAllForBackground()
+            } catch (_: Throwable) {
+            }
+        }
     }
 }
