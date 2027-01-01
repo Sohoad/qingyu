@@ -57,12 +57,37 @@ class DouyinApi {
     }
   }
 
-  /// 是否已登录（Cookie 里有 sessionid / sid_tt）。
+  /// 是否已登录（Cookie 里有 sessionid / sid_tt，且未过期）。
   static Future<bool> hasLogin() async {
     try {
       return (await _channel.invokeMethod<bool>('hasLogin')) ?? false;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// 登录 Cookie 状态：
+  /// {hasSessionCookie, hasLogin, expired, expiresAt(ms), now(ms)}。
+  /// 到期时间由 Cookie 里的 sid_guard 解析（抖音登录有效期 60 天）。
+  static Future<Map<String, dynamic>> cookieStatus() async {
+    try {
+      final r = await _channel.invokeMethod<Map>('cookieStatus');
+      if (r == null) return const <String, dynamic>{};
+      return Map<String, dynamic>.from(r);
+    } catch (_) {
+      return const <String, dynamic>{};
+    }
+  }
+
+  /// 让原生层用 WebView CookieStore 里当前有效的 Cookie 合并刷新本地 Cookie，
+  /// 并返回最新状态（WebView 只保留未过期项）。
+  static Future<Map<String, dynamic>> refreshCookie() async {
+    try {
+      final r = await _channel.invokeMethod<Map>('refreshCookie');
+      if (r == null) return const <String, dynamic>{};
+      return Map<String, dynamic>.from(r);
+    } catch (_) {
+      return const <String, dynamic>{};
     }
   }
 

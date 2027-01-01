@@ -127,6 +127,7 @@ class FeedController extends ChangeNotifier {
   final Map<String, Duration> _positions = <String, Duration>{};
   double _tempSpeed = 0;
   bool _loggedIn = false;
+  bool _loginExpiredNotified = false;
   int _galleryIndex = 0;
   String _activeTab = 'recommend';
   _PlayerHandle? _galleryAudio;
@@ -140,11 +141,18 @@ class FeedController extends ChangeNotifier {
   bool get loggedIn => _loggedIn;
 
   Future<void> refreshLogin() async {
-    final v = await DouyinApi.hasLogin();
-    player.log('login state=$v');
+    final st = await DouyinApi.cookieStatus();
+    final v = st['hasLogin'] == true;
+    final expired = st['expired'] == true;
+    final expAt = st['expiresAt'] is num ? (st['expiresAt'] as num).toInt() : 0;
+    player.log('login state=$v expired=$expired expiresAt=$expAt');
     if (v != _loggedIn) {
       _loggedIn = v;
       notifyListeners();
+    }
+    if (expired && !_loginExpiredNotified) {
+      _loginExpiredNotified = true;
+      postNotice('抖音登录 Cookie 已过期，请到 高级设置 → 登录凭据 重新登录');
     }
   }
 
@@ -625,8 +633,12 @@ class FeedController extends ChangeNotifier {
     notifyListeners();
     try {
       // 未登录时抖音会直接返回 blocked：先确认登录态，给出明确提示。
-      _loggedIn = await DouyinApi.hasLogin();
+      final loginSt = await DouyinApi.cookieStatus();
+      _loggedIn = loginSt['hasLogin'] == true;
       if (!_loggedIn) {
+        if (loginSt['expired'] == true) {
+          throw StateError('抖音登录已过期（登录 Cookie 有效期 60 天）：请到 高级设置 → 登录凭据 重新登录后再刷推荐流。');
+        }
         throw StateError('尚未登录抖音：请点下方「填写 Cookie」→「抖音网页登录」，登录后再刷推荐流。');
       }
       // 重启后也要把播放历史里的过滤掉：第一页不足 4 条未播过的就继续翻页补，

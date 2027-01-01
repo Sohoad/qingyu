@@ -9,6 +9,7 @@ import java.security.SecureRandom
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.concurrent.Executors
 
@@ -77,6 +78,70 @@ class DouyinClient(context: Context) {
             if (i > 0) map[part.substring(0, i).trim()] = part.substring(i + 1).trim()
         }
         return map
+    }
+
+    /// 从 Cookie 里的 sid_guard 解析登录态到期时间（毫秒）；解析不到返回 0。
+    /// sid_guard 形如 <sessionid>|<签发秒>|<有效期秒>|<GMT 到期字符串>（URL 编码），实测有效期为 60 天。
+    fun sessionExpiresAtMs(): Long {
+        val raw = cookieMap()["sid_guard"].orEmpty()
+        if (raw.isEmpty()) return 0L
+        val decoded = try {
+            URLDecoder.decode(raw, "UTF-8")
+        } catch (_: Throwable) {
+            raw
+        }
+        val parts = decoded.split('|')
+        if (parts.size < 3) return 0L
+        val issued = parts[1].trim().toLongOrNull() ?: return 0L
+        val life = parts[2].trim().toLongOrNull() ?: return 0L
+        if (issued <= 0L || life <= 0L) return 0L
+        return (issued + life) * 1000L
+    }
+
+    /// 是否带会话 cookie（sessionid / sessionid_ss / sid_tt 任一非空）。
+    private fun hasSessionCookie(m: Map<String, String>): Boolean =
+        !(m["sessionid"].isNullOrBlank() &&
+            m["sessionid_ss"].isNullOrBlank() &&
+            m["sid_tt"].isNullOrBlank())
+
+    /// 登录态是否已过期（有会话 cookie 且超过 sid_guard 的到期时间）。
+    fun loginExpired(): Boolean {
+        if (!hasSessionCookie(cookieMap())) return false
+        val exp = sessionExpiresAtMs()
+        return exp > 0L && System.currentTimeMillis() >= exp
+    }
+
+    /// 登录态概况（给界面显示 + 判断是否要提示重新登录）。
+    fun cookieStatus(): Map<String, Any?> {
+        val m = cookieMap()
+        val hasSession = hasSessionCookie(m)
+        val exp = sessionExpiresAtMs()
+        val now = System.currentTimeMillis()
+        val expired = hasSession && exp > 0L && now >= exp
+        val out = LinkedHashMap<String, Any?>()
+        out["hasSessionCookie"] = hasSession
+        out["hasLogin"] = hasSession && !expired
+        out["expired"] = expired
+        out["expiresAt"] = exp
+        out["now"] = now
+        return out
+    }
+
+    /// 过期后不再下发的会话字段（避免把失效会话当有效请求带出去被风控当异常）。
+    private val authCookieKeys = listOf(
+        "sessionid", "sessionid_ss", "sid_tt", "sid_guard",
+        "sid_ucp_v1", "ssid_ucp_v1", "uid_tt", "uid_tt_ss",
+        "passport_auth_status", "passport_auth_status_ss",
+        "session_tlb_tag", "x_tt_token", "passport_assist_user",
+    )
+
+    /// 本次请求实际携带的 Cookie：登录过期时剔除会话字段（保留 ttwid/UIFID 等设备字段）。
+    private fun cookieHeader(): String {
+        val c = cookie
+        if (c.isEmpty() || !loginExpired()) return c
+        val m = cookieMap()
+        for (k in authCookieKeys) m.remove(k)
+        return m.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
     private fun commonParams(): LinkedHashMap<String, String> = linkedMapOf(
@@ -187,7 +252,7 @@ class DouyinClient(context: Context) {
             val cm = cookieMap()
             val uifid = cm["UIFID"] ?: cm["UIFID_TEMP"]
             if (!uifid.isNullOrBlank()) setRequestProperty("Uifid", uifid)
-            val c = cookie
+            val c = cookieHeader()
             if (c.isNotEmpty()) setRequestProperty("Cookie", c)
         }
 
@@ -236,12 +301,11 @@ class DouyinClient(context: Context) {
         }
     }
 
-    /// 是否登录：Cookie 里带 sessionid / sessionid_ss / sid_tt。
+    /// 是否登录：带 sessionid / sessionid_ss / sid_tt，且未超过 sid_guard 的到期时间。
     fun hasLogin(): Boolean {
-        val m = cookieMap()
-        return !(m["sessionid"].isNullOrBlank() &&
-            m["sessionid_ss"].isNullOrBlank() &&
-            m["sid_tt"].isNullOrBlank())
+        if (!hasSessionCookie(cookieMap())) return false
+        val exp = sessionExpiresAtMs()
+        return exp <= 0L || System.currentTimeMillis() < exp
     }
 
     // ---------- 推荐流 /aweme/v1/web/tab/feed/（按 myDV 的 z0 参数逐个对齐） ----------

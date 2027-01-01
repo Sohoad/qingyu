@@ -54,6 +54,11 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
             }
             "getCookie" -> result.success(c?.cookie ?: "")
             "hasLogin" -> result.success(c?.hasLogin() ?: false)
+            "cookieStatus" -> result.success(c?.cookieStatus() ?: emptyMap<String, Any?>())
+            "refreshCookie" -> {
+                refreshCookieFromWebView()
+                result.success(c?.cookieStatus() ?: emptyMap<String, Any?>())
+            }
             "getVersionName" -> {
                 var v = ""
                 try {
@@ -183,7 +188,8 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
 
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
         activity = binding.activity
-        mainHandler.postDelayed({ ensureUifidCookies() }, 800)
+        mainHandler.postDelayed({ refreshCookieFromWebView() }, 800)
+        mainHandler.postDelayed({ ensureUifidCookies() }, 1000)
     }
 
     override fun onDetachedFromActivityForConfigChanges() {
@@ -192,7 +198,8 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
 
     override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
         activity = binding.activity
-        mainHandler.postDelayed({ ensureUifidCookies() }, 800)
+        mainHandler.postDelayed({ refreshCookieFromWebView() }, 800)
+        mainHandler.postDelayed({ ensureUifidCookies() }, 1000)
     }
 
     override fun onDetachedFromActivity() {
@@ -201,6 +208,38 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
         loginDialog = null
     }
 
+    private fun isMainThread(): Boolean = Looper.myLooper() == Looper.getMainLooper()
+
+    /** 把 WebView CookieStore 里当前有效（未过期）的 Cookie 合并回本地保存的 Cookie。
+     *  CookieManager.getCookie 只返回未过期的项，过期会话会自然消失；启动时对齐一次，
+     *  避免 App 侧一直带着登录时拷出的过期快照去请求。 */
+    private fun refreshCookieFromWebView() {
+        val cl = client ?: return
+        val run: () -> Unit = {
+            try {
+                val stored = cl.cookie
+                if (stored.isNotBlank()) {
+                    val cm = CookieManager.getInstance()
+                    val c1 = cm.getCookie("https://www.douyin.com") ?: ""
+                    val c2 = cm.getCookie("https://creator.douyin.com") ?: ""
+                    val web = mergeCookies(c1, c2)
+                    if (web.isNotBlank()) {
+                        val merged = mergeCookies(stored, web)
+                        if (merged != stored) {
+                            cl.cookie = merged
+                            android.util.Log.i(
+                                "qingyuDouyin",
+                                "cookie refresh webKeys=${web.split(';').size} len=${merged.length} login=${cl.hasLogin()} expired=${cl.loginExpired()}",
+                            )
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                android.util.Log.w("qingyuDouyin", "cookie refresh failed: ${t.message}")
+            }
+        }
+        if (isMainThread()) run() else mainHandler.post(run)
+    }
     /** 静默 WebView 访问抖音首页，等它种下 UIFID/ttwid/msToken 等 Cookie。
      *  部分接口（推荐/收藏/相关推荐/搜索）缺 UIFID 会被 Argus 风控直接挡住。 */
     private fun ensureUifidCookies() {
