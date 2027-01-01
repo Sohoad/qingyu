@@ -283,16 +283,14 @@ class DouyinApi {
     final user = _map(m['user']);
     // 保留原始 [表情] 记号，渲染时按表情表显示贴纸 / 回退 Emoji。
     var text = '${m['text'] ?? ''}'.trim();
-    final images = _commentImages(m);
-    final sticker = _commentStickerUrl(m);
-    // 纯表情包评论：文本只是 [xxx] 占位且有 sticker，替换成 sticker 图片显示。
-    if (sticker.isNotEmpty && RegExp(r'^\[[^\[\]]+\]$').hasMatch(text)) {
+    final media = _commentMediaList(m);
+    // 纯表情包评论：文本只是 [xxx] 占位且有表情包，替换成图片显示。
+    if (media.any((e) => e.isSticker) &&
+        RegExp(r'^\[[^\[\]]+\]$').hasMatch(text)) {
       text = '';
     }
-    final allImages = <String>[...images];
-    if (sticker.isNotEmpty && !allImages.contains(sticker)) allImages.add(sticker);
     // 纯图片/纯表情包评论可能没有文字，不能因此丢弃。
-    if (text.isEmpty && allImages.isEmpty) return null;
+    if (text.isEmpty && media.isEmpty) return null;
     return FeedComment(
       name: '${user['nickname'] ?? '用户'}',
       text: text,
@@ -303,8 +301,83 @@ class DouyinApi {
       createTime: _intOf(m['create_time']),
       ipLabel: _commentIpLabel(m),
       isAuthor: m['is_author'] == 1 || m['is_author'] == true,
-      images: allImages,
+      images: media.map((e) => e.url).toList(),
+      media: media,
     );
+  }
+
+  /// 评论媒体列表：图片（多级 url_list）、表情包（sticker 动图/静图）、text_extra.image_url、实况图片（带视频）。
+  static List<CommentMedia> _commentMediaList(Map m) {
+    final out = <CommentMedia>[];
+    void add(String u, {bool sticker = false, bool animated = false, String video = ''}) {
+      if (u.isEmpty) return;
+      if (out.any((e) => e.url == u)) return;
+      out.add(CommentMedia(
+        url: u,
+        videoUrl: video,
+        isSticker: sticker,
+        isAnimated: animated,
+      ));
+    }
+
+    for (final k in ['image_list', 'images', 'image_list_v2', 'comment_image']) {
+      final v = m[k];
+      if (v is! List) continue;
+      for (final e in v) {
+        if (e is String && e.startsWith('http')) {
+          add(e);
+          continue;
+        }
+        if (e is Map) {
+          final em = Map<String, dynamic>.from(e);
+          final u = _commentImageUrlOf(em);
+          final video = _commentVideoUrlOf(em);
+          if (u.isNotEmpty) add(u, video: video, animated: video.isNotEmpty);
+        }
+      }
+    }
+    final st = m['sticker'];
+    if (st is Map) {
+      final stm = Map<String, dynamic>.from(st);
+      final animate = _firstUrl(stm['animate_url']);
+      final staticU = _firstUrl(stm['static_url']);
+      final u = animate.isNotEmpty ? animate : staticU;
+      if (u.isNotEmpty) {
+        add(u, sticker: true, animated: animate.isNotEmpty);
+      }
+    }
+    final te = m['text_extra'];
+    if (te is List) {
+      for (final e in te) {
+        if (e is Map) {
+          final u = _firstUrl(e['image_url']);
+          if (u.isNotEmpty) add(u, sticker: true);
+        }
+      }
+    }
+    return out;
+  }
+
+  /// 实况图片/动态媒体的视频地址：在图片对象里找带 video/live/motion/play 语义的字段。
+  static String _commentVideoUrlOf(Map e) {
+    for (final entry in e.entries) {
+      final key = '${entry.key}'.toLowerCase();
+      if (!(key.contains('video') ||
+          key.contains('live') ||
+          key.contains('motion') ||
+          key.contains('play'))) {
+        continue;
+      }
+      final u = _firstUrl(entry.value);
+      if (u.startsWith('http')) return u;
+    }
+    for (final v in e.values) {
+      if (v is Map) {
+        final u = _commentVideoUrlOf(Map<String, dynamic>.from(v));
+        if (u.isNotEmpty) return u;
+      }
+    }
+    return '';
   }
 
   /// 单张评论图片的 URL：抖音结构为 { origin_url/medium_url/thumb_url/crop_url/download_url: { url_list: [...] } }。
@@ -316,29 +389,6 @@ class DouyinApi {
     return _firstUrl(e);
   }
 
-  /// 评论表情包：sticker.static_url / animate_url，或 text_extra[].image_url。
-  static String _commentStickerUrl(Map m) {
-    final st = m['sticker'];
-    if (st is Map) {
-      for (final k in ['animate_url', 'static_url', 'url']) {
-        final u = _firstUrl(st[k]);
-        if (u.isNotEmpty) return u;
-      }
-      final u = _firstUrl(st);
-      if (u.isNotEmpty) return u;
-    }
-    final te = m['text_extra'];
-    if (te is List) {
-      for (final e in te) {
-        if (e is Map) {
-          final u = _firstUrl(e['image_url']);
-          if (u.isNotEmpty) return u;
-        }
-      }
-    }
-    return '';
-  }
-
   /// 评论的 IP 归属地：不同接口字段名不完全一样，能取到哪个用哪个，取不到就空串。
   static String _commentIpLabel(Map m) {
     for (final k in ['ip_label', 'reply_ip_label', 'user_ip_label', 'ip_content']) {
@@ -348,31 +398,6 @@ class DouyinApi {
     return '';
   }
 
-  static bool _loggedCommentImages = false;
-
-  /// 评论图片：image_list / images / image_list_v2 里的图片（origin_url/medium_url/thumb_url… 多级 url_list 结构）。
-  static List<String> _commentImages(Map m) {
-    final out = <String>[];
-    for (final k in ['image_list', 'images', 'image_list_v2', 'comment_image']) {
-      final v = m[k];
-      if (v is! List) continue;
-      for (final e in v) {
-        String u = '';
-        if (e is String && e.startsWith('http')) {
-          u = e;
-        } else if (e is Map) {
-          u = _commentImageUrlOf(e);
-        }
-        if (u.isNotEmpty && !out.contains(u)) out.add(u);
-      }
-    }
-    if (out.isNotEmpty && !_loggedCommentImages) {
-      _loggedCommentImages = true;
-      // ignore: avoid_print
-      print('commentImages n=${out.length} first=${out.first.length > 120 ? out.first.substring(0, 120) : out.first}');
-    }
-    return out;
-  }
 
   static List<FeedItem> parseFeed(String raw) => parseFeedPage(raw).items;
 

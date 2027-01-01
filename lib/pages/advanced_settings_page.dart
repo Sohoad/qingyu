@@ -567,6 +567,20 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
                     ),
                 ],
               ),
+              const SizedBox(height: 6),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: () async {
+                    await _controller.refreshTopTabSnapshot();
+                    if (mounted) {
+                      showTopToast(context, '已按当前视频列表重新固定顶栏分类');
+                    }
+                  },
+                  icon: const Icon(Icons.auto_awesome_rounded, size: 16),
+                  label: const Text('重新识别顶栏分类'),
+                ),
+              ),
               const SizedBox(height: 12),
               const Divider(height: 20, color: Colors.white12),
               _sectionTitle('长按分区（3 × 3）'),

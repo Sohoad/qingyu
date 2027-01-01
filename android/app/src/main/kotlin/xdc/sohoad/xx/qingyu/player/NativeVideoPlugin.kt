@@ -1,7 +1,13 @@
 package xdc.sohoad.xx.qingyu.player
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
@@ -45,6 +51,7 @@ class NativeVideoPlugin :
     private var bgMiniHandled = false
     private var leaveWasPlaying = false
     private var leaveAtMs = 0L
+    private val imageExecutor = Executors.newFixedThreadPool(2)
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         instance = this
@@ -259,6 +266,49 @@ class NativeVideoPlugin :
                     Log.w("qingyuPlayer", "requestOverlayPermission failed: ${t.message}")
                 }
                 result.success(null)
+                return
+            }
+            "decodeImage" -> {
+                // 评论图片/表情包/HDR/HEIC 预览：下载并用系统 BitmapFactory 解码（支持 HEIF/AVIF），
+                // GIF/WebP 返回原始字节让 Flutter 播放动画；其它格式转 JPEG 返回。
+                val url = call.argument<String>("url") ?: ""
+                if (url.isBlank()) {
+                    result.success(null)
+                    return
+                }
+                imageExecutor.execute {
+                    try {
+                        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 8000
+                            readTimeout = 12000
+                            setRequestProperty("Referer", "https://www.douyin.com/")
+                            setRequestProperty(
+                                "User-Agent",
+                                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
+                            )
+                        }
+                        val bytes = conn.inputStream.use { it.readBytes() }
+                        conn.disconnect()
+                        val headLen = minOf(12, bytes.size)
+                        val head = String(bytes, 0, headLen, Charsets.ISO_8859_1)
+                        if (head.startsWith("GIF8") || head.contains("WEBP")) {
+                            mainHandler.post { result.success(bytes) }
+                        } else {
+                            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            if (bmp == null) {
+                                mainHandler.post { result.success(bytes) }
+                            } else {
+                                val out = ByteArrayOutputStream()
+                                bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                                bmp.recycle()
+                                mainHandler.post { result.success(out.toByteArray()) }
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        Log.w("qingyuPlayer", "decodeImage failed: ${t.message}")
+                        mainHandler.post { result.success(null) }
+                    }
+                }
                 return
             }
             "setMiniEnabled" -> {

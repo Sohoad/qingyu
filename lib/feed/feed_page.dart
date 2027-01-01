@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
@@ -3055,6 +3056,7 @@ class _CommentsSheetState extends State<_CommentsSheet> {
             ipLabel: old.ipLabel,
             isAuthor: old.isAuthor,
             images: old.images,
+            media: old.media,
           );
         }
       }
@@ -3595,7 +3597,10 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                   EmojiText(c.text,
                       style: const TextStyle(
                           color: Colors.white, fontSize: 14, height: 1.35)),
-                if (c.images.isNotEmpty) _commentImages(c.images),
+                if (c.media.isNotEmpty || c.images.isNotEmpty)
+                  _commentMediaRow(c.media.isNotEmpty
+                      ? c.media
+                      : c.images.map((u) => CommentMedia(url: u)).toList()),
                 const SizedBox(height: 6),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -3758,7 +3763,10 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                     EmojiText(r.text,
                         style: const TextStyle(
                             color: Colors.white, fontSize: 13, height: 1.35)),
-                  if (r.images.isNotEmpty) _commentImages(r.images),
+                  if (r.media.isNotEmpty || r.images.isNotEmpty)
+                    _commentMediaRow(r.media.isNotEmpty
+                        ? r.media
+                        : r.images.map((u) => CommentMedia(url: u)).toList()),
                   const SizedBox(height: 5),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -3937,37 +3945,70 @@ class _CommentsSheetState extends State<_CommentsSheet> {
   }
 
   /// 评论附带的图片：最多显示 3 张 84 大小缩略图。
-  Widget _commentImages(List<String> urls) {
+  Widget _commentMediaRow(List<CommentMedia> media) {
+    if (media.isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(top: 6),
       child: Wrap(
         spacing: 6,
         runSpacing: 6,
         children: [
-          for (final u in urls.take(3))
-            ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: Image.network(
-                u,
-                width: 84,
-                height: 84,
-                fit: BoxFit.cover,
-                headers: const {
-                  'Referer': 'https://www.douyin.com/',
-                  'User-Agent':
-                      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36',
-                },
-                errorBuilder: (_, _, _) => Container(
+          for (var i = 0; i < media.length && i < 3; i++)
+            GestureDetector(
+              onTap: () => _openCommentMediaViewer(media, i),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: SizedBox(
                   width: 84,
                   height: 84,
-                  color: Colors.white10,
-                  alignment: Alignment.center,
-                  child: const Icon(Icons.broken_image_outlined,
-                      color: Colors.white24, size: 18),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      _CommentThumb(media: media[i]),
+                      if (media[i].hasVideo || media[i].isAnimated || media[i].isSticker)
+                        Positioned(
+                          right: 3,
+                          bottom: 3,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 4, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: Colors.black54,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              media[i].hasVideo
+                                  ? '实况'
+                                  : (media[i].isSticker ? '表情' : '动图'),
+                              style: const TextStyle(
+                                  color: Colors.white, fontSize: 9),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  Future<void> _openCommentMediaViewer(List<CommentMedia> media, int index) {
+    return showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: '关闭图片预览',
+      barrierColor: Colors.black,
+      transitionDuration: const Duration(milliseconds: 180),
+      pageBuilder: (ctx, _, _) => _CommentMediaViewer(
+        media: media,
+        initialIndex: index,
+      ),
+      transitionBuilder: (ctx, anim, _, child) => FadeTransition(
+        opacity: anim,
+        child: child,
       ),
     );
   }
@@ -4562,3 +4603,302 @@ class _TimedPageSimulation extends Simulation {
   @override
   bool isDone(double time) => _progress(time) >= 1.0;
 }
+
+/// 评论缩略图：普通图片/动图/表情包直接网络显示；HEIC/HDR 等 Flutter 解不了的走原生解码兜底。
+class _CommentThumb extends StatelessWidget {
+  const _CommentThumb({required this.media});
+
+  final CommentMedia media;
+
+  @override
+  Widget build(BuildContext context) {
+    final fit = media.isSticker ? BoxFit.contain : BoxFit.cover;
+    return Image.network(
+      media.url,
+      fit: fit,
+      gaplessPlayback: true,
+      headers: const {
+        'Referer': 'https://www.douyin.com/',
+        'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36',
+      },
+      errorBuilder: (_, _, _) =>
+          _NativeImageBytes(url: media.url, fit: fit, thumb: true),
+    );
+  }
+}
+
+/// 原生解码图片（支持 HEIC/AVIF/HDR 转 JPEG；GIF/WebP 原始字节保留动画）。
+class _NativeImageBytes extends StatefulWidget {
+  const _NativeImageBytes({
+    required this.url,
+    required this.fit,
+    this.thumb = false,
+  });
+
+  final String url;
+  final BoxFit fit;
+  final bool thumb;
+
+  @override
+  State<_NativeImageBytes> createState() => _NativeImageBytesState();
+}
+
+class _NativeImageBytesState extends State<_NativeImageBytes> {
+  late Future<Uint8List?> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = NativeVideoPlayer.instance.decodeImage(widget.url);
+  }
+
+  @override
+  void didUpdateWidget(covariant _NativeImageBytes oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url) {
+      _future = NativeVideoPlayer.instance.decodeImage(widget.url);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<Uint8List?>(
+      future: _future,
+      builder: (context, snap) {
+        final bytes = snap.data;
+        if (bytes != null && bytes.isNotEmpty) {
+          return Image.memory(
+            bytes,
+            fit: widget.fit,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) => _broken(),
+          );
+        }
+        if (snap.connectionState != ConnectionState.done) {
+          return const Center(
+            child: SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(
+                  strokeWidth: 2, color: Colors.white54),
+            ),
+          );
+        }
+        // 原生解码失败：退回 Flutter 网络图片再试一次。
+        return Image.network(
+          widget.url,
+          fit: widget.fit,
+          headers: const {
+            'Referer': 'https://www.douyin.com/',
+            'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36',
+          },
+          errorBuilder: (_, _, _) => _broken(),
+        );
+      },
+    );
+  }
+
+  Widget _broken() => Center(
+        child: Icon(Icons.broken_image_outlined,
+            color: Colors.white24, size: widget.thumb ? 18 : 42),
+      );
+}
+
+/// 评论图片/表情包全屏预览：左右滑动、双指缩放；动图/表情包自动播放；实况图片播放视频。
+class _CommentMediaViewer extends StatefulWidget {
+  const _CommentMediaViewer({required this.media, required this.initialIndex});
+
+  final List<CommentMedia> media;
+  final int initialIndex;
+
+  @override
+  State<_CommentMediaViewer> createState() => _CommentMediaViewerState();
+}
+
+class _CommentMediaViewerState extends State<_CommentMediaViewer> {
+  late final PageController _pc;
+  late int _index;
+
+  @override
+  void initState() {
+    super.initState();
+    _index = widget.initialIndex.clamp(0, widget.media.length - 1);
+    _pc = PageController(initialPage: _index);
+  }
+
+  @override
+  void dispose() {
+    _pc.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          PageView.builder(
+            controller: _pc,
+            itemCount: widget.media.length,
+            onPageChanged: (i) => setState(() => _index = i),
+            itemBuilder: (context, i) {
+              final m = widget.media[i];
+              if (m.hasVideo) return _LivePhotoView(media: m);
+              return InteractiveViewer(
+                minScale: 1,
+                maxScale: 4,
+                child: Center(
+                  child: _NativeImageBytes(
+                    url: m.url,
+                    fit: m.isSticker ? BoxFit.contain : BoxFit.contain,
+                  ),
+                ),
+              );
+            },
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              child: Row(
+                children: [
+                  IconButton(
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.of(context).maybePop(),
+                    icon: const Icon(Icons.close_rounded,
+                        color: Colors.white, size: 26),
+                  ),
+                  const Spacer(),
+                  if (widget.media.length > 1)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.black54,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        '${_index + 1}/${widget.media.length}',
+                        style: const TextStyle(
+                            color: Colors.white, fontSize: 12),
+                      ),
+                    ),
+                  const SizedBox(width: 6),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 实况图片预览：用独立原生播放器循环播放视频（静图作兜底/未就绪时显示）。
+class _LivePhotoView extends StatefulWidget {
+  const _LivePhotoView({required this.media});
+
+  final CommentMedia media;
+
+  @override
+  State<_LivePhotoView> createState() => _LivePhotoViewState();
+}
+
+class _LivePhotoViewState extends State<_LivePhotoView> {
+  int? _playerId;
+  int? _textureId;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _start();
+  }
+
+  Future<void> _start() async {
+    final res = await NativeVideoPlayer.instance.create();
+    if (!mounted) {
+      final pid = (res?['playerId'] as num?)?.toInt();
+      if (pid != null) await NativeVideoPlayer.instance.dispose(pid);
+      return;
+    }
+    if (res == null) {
+      setState(() => _failed = true);
+      return;
+    }
+    final pid = (res['playerId'] as num).toInt();
+    final tid = (res['textureId'] as num).toInt();
+    setState(() {
+      _playerId = pid;
+      _textureId = tid;
+    });
+    try {
+      await NativeVideoPlayer.instance.setLoop(pid, true);
+      await NativeVideoPlayer.instance.prepare(
+        pid,
+        widget.media.videoUrl,
+        autoPlay: true,
+      );
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    }
+  }
+
+  @override
+  void dispose() {
+    final pid = _playerId;
+    _playerId = null;
+    if (pid != null) {
+      unawaited(NativeVideoPlayer.instance.dispose(pid));
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tid = _textureId;
+    if (_failed || tid == null) {
+      return Center(
+        child: _NativeImageBytes(
+          url: widget.media.url,
+          fit: BoxFit.contain,
+        ),
+      );
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Center(
+          child: FittedBox(
+            fit: BoxFit.contain,
+            child: SizedBox(
+              width: 9 / 16,
+              height: 1,
+              child: Texture(textureId: tid),
+            ),
+          ),
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 26,
+          child: Center(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: Colors.black54,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Text('实况',
+                  style: TextStyle(color: Colors.white, fontSize: 11)),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+

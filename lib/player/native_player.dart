@@ -226,6 +226,15 @@ class NativeVideoPlayer {
     } catch (_) {}
   }
 
+  /// 评论图片/表情包预览：原生下载并解码（支持 HEIF/AVIF/HDR 转 JPEG；GIF/WebP 原样返回保留动画）。
+  Future<Uint8List?> decodeImage(String url) async {
+    try {
+      return await _methods.invokeMethod<Uint8List>('decodeImage', {'url': url});
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 原生 logcat 打点（tag qingyuFeed），release 包也能看到。
   void log(String message) {
     _methods.invokeMethod<void>('log', {'message': message}).catchError((_) {});

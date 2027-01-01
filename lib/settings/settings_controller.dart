@@ -87,6 +87,7 @@ class SettingsController extends ChangeNotifier {
         _nodeAutoSelect = _prefs.getBool(_nodeAutoKey) ?? true,
         _preferredNode = _prefs.getString(_preferredNodeKey) ?? '',
         _nodeResultsRaw = _prefs.getString(_nodeResultsKey) ?? '',
+        _topTabsSnapshotRaw = _prefs.getString(_topTabsSnapshotKey) ?? '',
         _feedTab = _prefs.getString(_feedTabKey) ?? 'recommend',
         _hiddenFeedTabs = (_prefs.getString(_hiddenFeedTabsKey) ?? '')
             .split(',')
@@ -120,6 +121,7 @@ class SettingsController extends ChangeNotifier {
   static const String _nodeAutoKey = 'node_auto_select_v1';
   static const String _preferredNodeKey = 'preferred_node_v1';
   static const String _nodeResultsKey = 'node_results_v1';
+  static const String _topTabsSnapshotKey = 'top_tabs_snapshot_v1';
   static const String _hiddenFeedTabsKey = 'hidden_feed_tabs_v1';
 
   /// 默认播放倍率的常规档位（显示两位小数）。
@@ -164,6 +166,7 @@ class SettingsController extends ChangeNotifier {
   bool _nodeAutoSelect;
   String _preferredNode;
   String _nodeResultsRaw;
+  String _topTabsSnapshotRaw;
 
   VideoScaleMode get scaleMode => _scaleMode;
   VideoQuality get quality => _quality;
@@ -239,6 +242,23 @@ class SettingsController extends ChangeNotifier {
     if (!changed) return;
     notifyListeners();
     await _prefs.setString(_hiddenFeedTabsKey, _hiddenFeedTabs.join(','));
+  }
+
+  /// 顶栏分类 tab 快照：首次识别后固定，不再随翻页/刷流变化；可在设置里手动重新识别。
+  List<String> get topTabSnapshot => _topTabsSnapshotRaw.isEmpty
+      ? const <String>[]
+      : _topTabsSnapshotRaw
+          .split(',')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+
+  Future<void> setTopTabSnapshot(List<String> ids) async {
+    final raw = ids.join(',');
+    if (raw == _topTabsSnapshotRaw) return;
+    _topTabsSnapshotRaw = raw;
+    notifyListeners();
+    await _prefs.setString(_topTabsSnapshotKey, raw);
   }
 
   /// 播放节点：启动时自动测速并优选最快节点 / 手动指定节点。

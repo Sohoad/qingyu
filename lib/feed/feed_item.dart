@@ -2,6 +2,23 @@ import 'package:material_ui/material_ui.dart';
 
 import '../player/video_quality.dart';
 
+/// 评论附带媒体：普通图片 / 表情包（可动图）/ 实况图片（带视频）。
+class CommentMedia {
+  const CommentMedia({
+    required this.url,
+    this.videoUrl = '',
+    this.isSticker = false,
+    this.isAnimated = false,
+  });
+
+  final String url;
+  /// 实况图片/动态媒体的视频地址（为空表示普通图片/表情）。
+  final String videoUrl;
+  final bool isSticker;
+  final bool isAnimated;
+
+  bool get hasVideo => videoUrl.isNotEmpty;
+}
 /// 一条评论（与抖音 comment 模型字段对齐）。
 class FeedComment {
   const FeedComment({
@@ -15,6 +32,7 @@ class FeedComment {
     this.ipLabel = '',
     this.isAuthor = false,
     this.images = const <String>[],
+    this.media = const <CommentMedia>[],
   });
 
   final String name;
@@ -24,6 +42,9 @@ class FeedComment {
 
   /// 评论附带的图片（抖音评论图片，可能为空）。
   final List<String> images;
+
+  /// 评论媒体的完整信息（图片/表情包/实况图片，含动图与视频地址）；为空时按 images 兜底。
+  final List<CommentMedia> media;
 
   /// 评论 id（拉二级回复用）。
   final String cid;

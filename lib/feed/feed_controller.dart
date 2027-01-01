@@ -34,6 +34,7 @@ class FeedController extends ChangeNotifier {
     _looping = settings.loop;
     _watchedIds.addAll(settings.history.map((e) => e.id));
     _recentPlayed.addAll(settings.history.take(20).map((e) => e.id));
+    _presentCategories.addAll(settings.topTabSnapshot);
     _subscription = player.events.listen(_onEvent);
     _autoQualityTimer =
         Timer.periodic(const Duration(seconds: 3), (_) => _autoQualityTick());
@@ -94,13 +95,29 @@ class FeedController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _recomputePresentCategories() {
+  /// 首次拿到视频时识别一次顶栏分类并持久化；之后刷流/翻页/回退都不再变化（设置里可手动重新识别）。
+  void _ensurePresentCategories() {
+    if (_presentCategories.isNotEmpty) return;
     final present = <String>{};
     for (final it in _items) {
       final id = VideoCategories.detect(it);
       if (id != null) present.add(id);
     }
+    final act = activeTab;
+    if (act != 'recommend' && act != 'featured') present.add(act);
+    present.removeWhere((id) => VideoCategories.byId(id) == null);
+    if (present.isEmpty) return;
     _presentCategories = present;
+    unawaited(settings.setTopTabSnapshot(present.toList()));
+    player.log('top tabs snapshot -> ${present.join(",")}');
+  }
+
+  /// 设置里「重新识别顶栏分类」：按当前视频列表重新计算并固定。
+  Future<void> refreshTopTabSnapshot() async {
+    _presentCategories = <String>{};
+    _ensurePresentCategories();
+    notifyListeners();
+    player.log('top tabs snapshot refresh -> ${_presentCategories.join(",")}');
   }
   double _commentInset = 0;
   bool _commentsOpen = false;
@@ -809,7 +826,7 @@ class FeedController extends ChangeNotifier {
       ..clear()
       ..addAll(incoming.map((e) => e.id));
     _items = List<FeedItem>.unmodifiable(incoming);
-    _recomputePresentCategories();
+    _ensurePresentCategories();
     final list2 = incoming;
     player.log(
       'feed applied count=${list2.length} raw=${list.length} skippedAds=${DouyinApi.lastSkippedAds} '
