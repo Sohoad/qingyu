@@ -1,9 +1,11 @@
 package xdc.sohoad.xx.qingyu.douyin
 
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import java.security.SecureRandom
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -448,11 +450,154 @@ class DouyinClient(context: Context) {
             if (r.isSuccess) r.getOrNull()?.let { logFeedStats("sfeed", it) }
         }
     }
+    private fun mobileId(key: String): String {
+        val cur = prefs.getString(key, "") ?: ""
+        if (cur.length == 16 && cur.all { it.isDigit() }) return cur
+        val v = (((SecureRandom().nextLong() ushr 1) % 9000000000000000L) + 1000000000000000L).toString()
+        prefs.edit().putString(key, v).apply()
+        return v
+    }
+
+    private fun sanitizeAscii(s: String?): String =
+        (s ?: "").filter { it.code in 0x20..0x7e }.trim()
+
+    /// 移动端推荐流 /aweme/v2/feed/（myDV 的 m0 同款参数）：device_platform=android、aid=1128、
+    /// version_code=391000、refresh_index、cold_start/refer/pull_type、aweme_rec_raw_data、filterGids/presented_ids，
+    /// 用 a_bogus 签名（与网页接口同一套 signer），走 aweme.snssdk.com。
+    fun fetchMobileFeed(
+        refreshIndex: Int,
+        ids: List<String>,
+        callback: (Result<String>) -> Unit,
+    ) {
+        executor.execute {
+            try {
+                val ff = refreshIndex.coerceAtLeast(1)
+                val first = ff == 1
+                val model = sanitizeAscii(Build.MODEL).ifEmpty { "Pixel 10 Pro" }
+                val osVer = sanitizeAscii(Build.VERSION.RELEASE).ifEmpty { "16" }
+                val joined = ids.takeLast(10).joinToString(",")
+                val rawData = if (first) {
+                    "{\"is_client\":false,\"ff_danmaku_status\":1,\"danmaku_switch_status\":1,\"is_dash_user\":1,\"related_recommend\":1,\"is_xigua_user\":0,\"live_insert_type\":0,\"insert_ads\":0}"
+                } else {
+                    "{\"videoPrefer\":{\"fsn\":[],\"like\":[\"$joined\"],\"halfMin\":[\"$joined\"],\"min\":[\"$joined\"],\"collected\":[],\"skip\":[],\"complete_play\":[]},\"is_client\":false,\"ff_danmaku_status\":1,\"danmaku_switch_status\":1,\"is_dash_user\":1,\"related_recommend\":1,\"is_xigua_user\":0,\"live_insert_type\":0,\"insert_ads\":0}"
+                }
+                val p = linkedMapOf(
+                    "device_platform" to "android",
+                    "aid" to "1128",
+                    "channel" to "douyin",
+                    "version_code" to "391000",
+                    "version_name" to "39.10.0",
+                    "device_type" to model,
+                    "os_version" to osVer,
+                    "os_api" to Build.VERSION.SDK_INT.toString(),
+                    "language" to "zh",
+                    "count" to "10",
+                    "refresh_index" to ff.toString(),
+                    "device_id" to mobileId("mobile_feed_device_id"),
+                    "install_id" to mobileId("mobile_feed_install_id"),
+                    "cookie_enabled" to "true",
+                    "downlink" to "10",
+                    "cold_start" to if (first) "1" else "0",
+                    "refer" to "1",
+                    "pull_type" to if (first) "2" else "0",
+                    "aweme_rec_raw_data" to rawData,
+                )
+                if (joined.isNotEmpty()) {
+                    p["filterGids"] = joined
+                    p["presented_ids"] = joined
+                }
+                val query = encode(p)
+                val path = "/aweme/v1/feed/"
+                val mobileUa = "com.ss.android.ugc.aweme/391000 (Linux; U; Android $osVer; zh_CN; $model)"
+                signer.sign(query, "", path, userAgent) { bogus ->
+                    if (bogus.isBlank()) {
+                        post(callback, Result.failure(IllegalStateException("a_bogus 生成失败")))
+                        return@sign
+                    }
+                    executor.execute {
+                        try {
+                            val url = "https://aweme.snssdk.com" + path + "?" + query +
+                                "&a_bogus=" + URLEncoder.encode(bogus, "UTF-8")
+                            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                                requestMethod = "GET"
+                                connectTimeout = 12000
+                                readTimeout = 15000
+                                setRequestProperty("User-Agent", mobileUa)
+                                setRequestProperty("Accept", "*/*")
+                                setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9")
+                                val c = cookie
+                                if (c.isNotEmpty()) setRequestProperty("Cookie", c)
+                            }
+                            val code = conn.responseCode
+                            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                            val raw = stream?.use { it.readBytes() } ?: ByteArray(0)
+                            conn.disconnect()
+                            // 服务端返回 gzip 压缩的 JSON（OkHttp 会自动解压，HttpURLConnection 不会），这里手动解。
+                            val bytes = if (raw.size >= 2 && raw[0] == 0x1f.toByte() && raw[1] == 0x8b.toByte()) {
+                                try {
+                                    java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(raw)).use { it.readBytes() }
+                                } catch (_: Throwable) {
+                                    raw
+                                }
+                            } else raw
+                            val body = String(bytes, Charsets.UTF_8)
+                            log("mfeedv2 http=$code raw=${raw.size} dec=${body.length} head=${body.take(120)}")
+                            if (code !in 200..299 || body.isBlank()) {
+                                post(callback, Result.failure(IllegalStateException("移动推荐 HTTP $code: ${body.take(120)}")))
+                            } else {
+                                logFeedStats("mfeedv2", body)
+                                post(callback, Result.success(body))
+                            }
+                        } catch (t: Throwable) {
+                            post(callback, Result.failure(t))
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                post(callback, Result.failure(t))
+            }
+        }
+    }
     /**
      * 推荐流：/aweme/v1/web/tab/feed/（参数对齐 myDV 的 z0），按当前登录账号下发；
      * 带上最近观看/点赞过的 aweme_id 作为 videoPrefer 偏好信号。
      */
+    /// 推荐流入口：优先移动端 /aweme/v2/feed/（账号个性化推荐），失败再退回网页 follow/feed + tab/feed 兜底。
     fun fetchFeed(
+        count: Int,
+        refreshIndex: Int,
+        cursor: String,
+        watchIds: List<String> = emptyList(),
+        likeIds: List<String> = emptyList(),
+        callback: (Result<String>) -> Unit,
+    ) {
+        // 首次冷启动不带 filterGids（与 myDV 一致），后续页带已展示/看过的 id 做去重与偏好。
+        val ids = if (refreshIndex <= 1) {
+            emptyList()
+        } else {
+            (shownSnapshot().takeLast(10) + watchIds + likeIds).distinct().take(10)
+        }
+        fetchMobileFeed(refreshIndex.coerceAtLeast(1), ids) { mr ->
+            val body = mr.getOrNull()
+            var has = 0
+            if (body != null) {
+                try {
+                    has = JSONObject(body).optJSONArray("aweme_list")?.length() ?: 0
+                } catch (_: Throwable) {
+                    has = 0
+                }
+            }
+            if (has > 0) {
+                rememberShown(body!!)
+                callback(mr)
+            } else {
+                log("mfeedv2 empty/fallback err=${mr.exceptionOrNull()?.message?.take(160)}")
+                fetchWebFeed(count, refreshIndex, cursor, watchIds, likeIds, callback)
+            }
+        }
+    }
+
+    private fun fetchWebFeed(
         count: Int,
         refreshIndex: Int,
         cursor: String,
