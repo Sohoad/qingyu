@@ -264,27 +264,8 @@ class DouyinApi {
   /// 最近一次解析时过滤掉的广告条数（日志用）。
   static int lastSkippedAds = 0;
 
-  /// 最近一次解析时过滤掉的低质量（低赞 / AI 生成）条数（日志用）。
-  static int lastSkippedLow = 0;
-
-  /// 推荐流里的低质内容：点赞过低，或明显标注 AI 生成的视频。
-  static bool _isLowQuality(Map<String, dynamic> m) {
-    final stats = _map(m['statistics']);
-    final likes = _intOf(stats['digg_count']);
-    if (likes < 1000) return true;
-    final desc = '${m['desc'] ?? ''}';
-    if (desc.isNotEmpty &&
-        RegExp(r'(AI生成|AI制作|AI绘制|AI绘画|AI视频|AI创作|aigc|即梦|可灵|sora|人工智能生成|数字人)',
-                caseSensitive: false)
-            .hasMatch(desc)) {
-      return true;
-    }
-    return false;
-  }
-
   static FeedPage parseFeedPage(String raw) {
     lastSkippedAds = 0;
-    lastSkippedLow = 0;
     final decoded = jsonDecode(raw);
     if (decoded is! Map) {
       return const FeedPage(items: [], cursor: '0', hasMore: false);
@@ -305,7 +286,6 @@ class DouyinApi {
     }
     final result = <FeedItem>[];
     var skipped = 0;
-    var skippedLow = 0;
     for (final entry in rawItems) {
       if (entry is! Map) continue;
       final map = Map<String, dynamic>.from(entry);
@@ -313,15 +293,10 @@ class DouyinApi {
         skipped++;
         continue;
       }
-      if (_isLowQuality(map)) {
-        skippedLow++;
-        continue;
-      }
       final item = _parseAweme(map);
       if (item != null) result.add(item);
     }
     lastSkippedAds = skipped;
-    lastSkippedLow = skippedLow;
     final cursorRaw = decoded['cursor'];
     final cursor = cursorRaw == null ? '' : '$cursorRaw';
     final hm = decoded['has_more'];

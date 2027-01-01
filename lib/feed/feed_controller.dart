@@ -327,6 +327,21 @@ class FeedController extends ChangeNotifier {
     await reloadFeed();
   }
 
+  int _lastSkippedLow = 0;
+
+  /// 推荐流低质过滤：点赞过低，或文案明显带 AI 生成标记。
+  bool _isLowQualityItem(FeedItem item) {
+    if (item.likes < 800) return true;
+    final d = item.caption;
+    if (d.isNotEmpty &&
+        RegExp(r'(AI生成|AI制作|AI绘制|AI绘画|AI视频|AI创作|aigc|即梦|可灵|sora|人工智能生成|数字人)',
+                caseSensitive: false)
+            .hasMatch(d)) {
+      return true;
+    }
+    return false;
+  }
+
   Future<void> reloadFeed() async {
     _feedLoading = true;
     _feedError = null;
@@ -342,7 +357,9 @@ class FeedController extends ChangeNotifier {
       var cursor = settings.feedCursor.isEmpty ? '0' : settings.feedCursor;
       var hasMore = true;
       var pages = 0;
-      while (pages < 8 && collected.length < 4 && hasMore) {
+      _lastSkippedLow = 0;
+      // 多翻几页攒够高赞视频（低赞/AI 在循环里过滤），再按点赞从高到低排序。
+      while (pages < 8 && collected.length < 8 && hasMore) {
         final prevCursor = cursor;
         final page = await DouyinApi.fetchFeed(
           count: 20,
@@ -357,6 +374,10 @@ class FeedController extends ChangeNotifier {
         for (final item in page.items) {
           if (!seen.add(item.id)) continue;
           if (watched.contains(item.id)) continue;
+          if (_isLowQualityItem(item)) {
+            _lastSkippedLow++;
+            continue;
+          }
           collected.add(item);
         }
         if (cursor == prevCursor) break;
@@ -370,6 +391,15 @@ class FeedController extends ChangeNotifier {
       }
       if (collected.isEmpty) {
         throw StateError('接口返回空的视频列表（可能需要填写抖音网页版 Cookie）');
+      }
+      if (!needBackfill && collected.length > 1) {
+        // 竖屏优先，同方向里按点赞从高到低。
+        collected.sort((a, b) {
+          final ap = a.height >= a.width ? 1 : 0;
+          final bp = b.height >= b.width ? 1 : 0;
+          if (ap != bp) return bp.compareTo(ap);
+          return b.likes.compareTo(a.likes);
+        });
       }
       _feedCursor = cursor;
       _feedHasMore = hasMore;
@@ -403,7 +433,7 @@ class FeedController extends ChangeNotifier {
     final list2 = incoming;
     player.log(
       'feed applied count=${list2.length} raw=${list.length} skippedAds=${DouyinApi.lastSkippedAds} '
-      'skippedLow=${DouyinApi.lastSkippedLow} '
+      'skippedLow=$_lastSkippedLow '
       'scaleMode=${settings.scaleMode.id} '
       'dims=${list2.take(8).map((e) => '${e.width}x${e.height}').join(',')} '
       'locs=${list2.take(6).map((e) => e.location).where((s) => s.isNotEmpty).join(" | ")}',
@@ -454,6 +484,10 @@ class FeedController extends ChangeNotifier {
         if (!_seenIds.add(item.id)) continue;
         // 已播过的（播放历史）直接过滤，除非用户手动从历史里点播。
         if (_watchedIds.contains(item.id)) continue;
+        if (_isLowQualityItem(item)) {
+          _lastSkippedLow++;
+          continue;
+        }
         fresh.add(item);
       }
       player.log(
@@ -465,7 +499,7 @@ class FeedController extends ChangeNotifier {
         _items = List<FeedItem>.unmodifiable([..._items, ...fresh]);
         notifyListeners();
         await _syncWindow(playCurrent: false);
-        if (chain < 4 && _items.length - _index < 9) {
+        if (chain < 6 && _items.length - _index < 9) {
           _loadingMore = false;
           await _loadMore(retries: 0, chain: chain + 1);
           return;
