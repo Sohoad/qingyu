@@ -1,0 +1,615 @@
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+
+import '../feed/feed_item.dart';
+import 'douyin_emoji.dart';
+
+/// 一页推荐流（follow/feed 或 tab/feed 的返回）。
+class FeedPage {
+  const FeedPage({required this.items, required this.cursor, required this.hasMore});
+
+  final List<FeedItem> items;
+  final String cursor;
+  final bool hasMore;
+}
+
+/// 一页评论（/comment/list/ 或 /comment/list/reply/ 的返回）。
+class CommentPage {
+  const CommentPage({
+    required this.comments,
+    required this.cursor,
+    required this.hasMore,
+    required this.total,
+  });
+
+  final List<FeedComment> comments;
+  final int cursor;
+  final bool hasMore;
+  final int total;
+}
+
+/// 抖音数据层（Kotlin 侧 mydv/douyin 通道）：Cookie 存取 + 推荐流。
+class DouyinApi {
+  static const MethodChannel _channel = MethodChannel('mydv/douyin');
+
+  static Future<void> setCookie(String cookie) =>
+      _channel.invokeMethod<void>('setCookie', {'cookie': cookie});
+
+  static Future<String> getCookie() async =>
+      (await _channel.invokeMethod<String>('getCookie')) ?? '';
+
+  static Future<FeedPage> fetchFeed({
+    int count = 18,
+    int refreshIndex = 1,
+    String cursor = '0',
+  }) async {
+    final raw = await _channel.invokeMethod<String>('fetchFeed', {
+      'count': count,
+      'refreshIndex': refreshIndex,
+      'cursor': cursor,
+    });
+    return parseFeedPage(raw ?? '');
+  }
+
+  /// 诊断：启动时让原生层换几组参数各拉一次推荐流，比较横竖屏分布（logcat tag myDVDouyin）。
+  static Future<void> probeFeed(String awemeId) async {
+    try {
+      await _channel.invokeMethod<void>('probeFeed', {'awemeId': awemeId});
+    } catch (_) {}
+  }
+
+  /// 互动接口是否成功：HTTP 200 有内容且 status_code == 0（或没有 status_code 字段）。
+  static bool _interactionOk(String? raw) {
+    if (raw == null || raw.isEmpty) return false;
+    try {
+      final d = jsonDecode(raw);
+      if (d is! Map) return false;
+      final sc = d['status_code'];
+      if (sc == null) return true;
+      return sc == 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 不感兴趣：/aweme/v1/web/commit/dislike/item/
+  static Future<bool> dislikeAweme(String awemeId) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('dislikeAweme', {'awemeId': awemeId});
+      return _interactionOk(raw);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 视频点赞/取消：/aweme/v1/web/commit/item/digg/
+  static Future<bool> diggAweme(String awemeId, bool digg) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('diggAweme', {'awemeId': awemeId, 'digg': digg});
+      return _interactionOk(raw);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 发表评论/回复：/aweme/v1/web/comment/publish/
+  static Future<bool> publishComment(
+    String awemeId,
+    String text, {
+    String replyId = '',
+    String replyToReplyId = '',
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('publishComment', {
+        'awemeId': awemeId,
+        'text': text,
+        'replyId': replyId,
+        'replyToReplyId': replyToReplyId,
+      });
+      return _interactionOk(raw);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 评论点赞/取消：/aweme/v1/web/comment/digg/
+  static Future<bool> diggComment(String awemeId, String commentId, bool digg) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('diggComment', {
+        'awemeId': awemeId,
+        'commentId': commentId,
+        'digg': digg,
+      });
+      return _interactionOk(raw);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 网页版表情列表：/aweme/v1/web/emoji/list/（原始 JSON 字符串，解析在 EmojiCatalog 里）。
+  static Future<String?> fetchEmojiList() async {
+    try {
+      return await _channel.invokeMethod<String>('fetchEmojiList');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 作品详情：/aweme/v1/web/aweme/detail/（播放历史重播时重新拿新鲜播放地址）。
+  static Future<FeedItem?> fetchAwemeDetail(String awemeId) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('fetchAwemeDetail', {
+        'awemeId': awemeId,
+      });
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final detail = decoded['aweme_detail'];
+      if (detail is! Map) return null;
+      return _parseAweme(Map<String, dynamic>.from(detail));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 评论列表：/aweme/v1/web/comment/list/?aweme_id=…&cursor=…&count=…
+  static Future<CommentPage> fetchComments(
+    String awemeId, {
+    int cursor = 0,
+    int count = 20,
+  }) async {
+    final raw = await _channel.invokeMethod<String>('fetchComments', {
+      'awemeId': awemeId,
+      'cursor': cursor,
+      'count': count,
+    });
+    return parseCommentPage(raw ?? '');
+  }
+
+  /// 二级回复：/aweme/v1/web/comment/list/reply/?item_id=commentId&aweme_id=…
+  static Future<CommentPage> fetchReplies(
+    String awemeId,
+    String commentId, {
+    int cursor = 0,
+    int count = 10,
+  }) async {
+    final raw = await _channel.invokeMethod<String>('fetchReplies', {
+      'awemeId': awemeId,
+      'commentId': commentId,
+      'cursor': cursor,
+      'count': count,
+    });
+    return parseCommentPage(raw ?? '');
+  }
+
+  static CommentPage parseCommentPage(String raw) {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) {
+      return const CommentPage(comments: [], cursor: 0, hasMore: false, total: 0);
+    }
+    final list = decoded['comments'];
+    final result = <FeedComment>[];
+    if (list is List) {
+      for (final entry in list) {
+        if (entry is! Map) continue;
+        final m = Map<String, dynamic>.from(entry);
+        final user = _map(m['user']);
+        // 保留原始 [表情] 记号，渲染时按表情表显示贴纸 / 回退 Emoji。
+        final text = '${m['text'] ?? ''}'.trim();
+        if (text.isEmpty) continue;
+        final avatar = _firstUrl(user['avatar_thumb']);
+        result.add(FeedComment(
+          name: '${user['nickname'] ?? '用户'}',
+          text: text,
+          likes: _intOf(m['digg_count']),
+          avatarUrl: avatar,
+          cid: '${m['cid'] ?? ''}',
+          replyTotal: _intOf(m['reply_comment_total']),
+          createTime: _intOf(m['create_time']),
+          ipLabel: _commentIpLabel(m),
+          isAuthor: m['is_author'] == 1 || m['is_author'] == true,
+          images: _commentImages(m),
+        ));
+      }
+    }
+    final hasMoreRaw = decoded['has_more'];
+    final hasMore = hasMoreRaw == 1 || hasMoreRaw == true;
+    final cursorRaw = decoded['cursor'];
+    final cursor = cursorRaw is num ? cursorRaw.toInt() : _intOf(cursorRaw);
+    final totalRaw = decoded['total'];
+    final total = totalRaw is num ? totalRaw.toInt() : _intOf(totalRaw);
+    return CommentPage(
+      comments: result,
+      cursor: cursor,
+      hasMore: hasMore,
+      total: total,
+    );
+  }
+
+  /// 评论的 IP 归属地：不同接口字段名不完全一样，能取到哪个用哪个，取不到就空串。
+  static String _commentIpLabel(Map m) {
+    for (final k in ['ip_label', 'reply_ip_label', 'user_ip_label', 'ip_content']) {
+      final v = m[k];
+      if (v is String && v.trim().isNotEmpty) return v.trim();
+    }
+    return '';
+  }
+
+  /// 评论图片：image_list / images / image_list_v2 里的第一张可用地址。
+  static List<String> _commentImages(Map m) {
+    final out = <String>[];
+    for (final k in ['image_list', 'images', 'image_list_v2', 'comment_image']) {
+      final v = m[k];
+      if (v is! List) continue;
+      for (final e in v) {
+        if (e is String && e.startsWith('http')) {
+          out.add(e);
+          continue;
+        }
+        if (e is Map) {
+          final u = _firstUrl(e);
+          if (u.isNotEmpty) out.add(u);
+        }
+      }
+    }
+    return out;
+  }
+
+  static List<FeedItem> parseFeed(String raw) => parseFeedPage(raw).items;
+
+  /// 解析推荐流：兼容两种返回——
+  ///  - /aweme/v1/web/tab/feed/：`aweme_list: [aweme…]`
+  ///  - /aweme/v1/web/follow/feed/：`data: [{aweme: aweme}…]` + `cursor` + `has_more`
+  /// 最近一次解析时过滤掉的广告条数（日志用）。
+  static int lastSkippedAds = 0;
+
+  /// 最近一次解析时过滤掉的低质量（低赞 / AI 生成）条数（日志用）。
+  static int lastSkippedLow = 0;
+
+  /// 推荐流里的低质内容：点赞过低，或明显标注 AI 生成的视频。
+  static bool _isLowQuality(Map<String, dynamic> m) {
+    final stats = _map(m['statistics']);
+    final likes = _intOf(stats['digg_count']);
+    if (likes < 1000) return true;
+    final desc = '${m['desc'] ?? ''}';
+    if (desc.isNotEmpty &&
+        RegExp(r'(AI生成|AI制作|AI绘制|AI绘画|AI视频|AI创作|aigc|即梦|可灵|sora|人工智能生成|数字人)',
+                caseSensitive: false)
+            .hasMatch(desc)) {
+      return true;
+    }
+    return false;
+  }
+
+  static FeedPage parseFeedPage(String raw) {
+    lastSkippedAds = 0;
+    lastSkippedLow = 0;
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) {
+      return const FeedPage(items: [], cursor: '0', hasMore: false);
+    }
+    final rawItems = <Object?>[];
+    final awemeList = decoded['aweme_list'];
+    if (awemeList is List) {
+      rawItems.addAll(awemeList);
+    } else if (decoded['data'] is List) {
+      for (final entry in decoded['data'] as List) {
+        if (entry is! Map) continue;
+        if (entry['aweme'] is Map) {
+          rawItems.add(entry['aweme']);
+        } else if (entry['aweme_info'] is Map) {
+          rawItems.add(entry['aweme_info']);
+        }
+      }
+    }
+    final result = <FeedItem>[];
+    var skipped = 0;
+    var skippedLow = 0;
+    for (final entry in rawItems) {
+      if (entry is! Map) continue;
+      final map = Map<String, dynamic>.from(entry);
+      if (_isAd(map)) {
+        skipped++;
+        continue;
+      }
+      if (_isLowQuality(map)) {
+        skippedLow++;
+        continue;
+      }
+      final item = _parseAweme(map);
+      if (item != null) result.add(item);
+    }
+    lastSkippedAds = skipped;
+    lastSkippedLow = skippedLow;
+    final cursorRaw = decoded['cursor'];
+    final cursor = cursorRaw == null ? '' : '$cursorRaw';
+    final hm = decoded['has_more'];
+    final hasMore = hm == 1 || hm == true;
+    return FeedPage(
+      items: result,
+      cursor: cursor.isEmpty ? '0' : cursor,
+      hasMore: hasMore || awemeList != null,
+    );
+  }
+
+  static FeedItem? _parseAweme(Map<String, dynamic> m) {
+    final id = '${m['aweme_id'] ?? ''}';
+    if (id.isEmpty) return null;
+    final author = _map(m['author']);
+    final stats = _map(m['statistics']);
+    final music = _map(m['music']);
+    final video = _map(m['video']);
+    if (video.isEmpty) return null;
+
+    final qualityUrls = <String, String>{};
+    final classBestRate = <String, int>{};
+    var bestScore = -1;
+    var bestUrl = '';
+    final bitRates = video['bit_rate'];
+    if (bitRates is List) {
+      for (final b in bitRates) {
+        if (b is! Map) continue;
+        final bm = Map<String, dynamic>.from(b);
+        final url = _pickPlayUrl(bm['play_addr']);
+        if (url.isEmpty) continue;
+        final gear = '${bm['gear_name'] ?? ''}'.toLowerCase();
+        final rate = (bm['bit_rate'] is num) ? (bm['bit_rate'] as num).toInt() : 0;
+        final addr = _map(bm['play_addr']);
+        var bw = _intOf(addr['width']);
+        var bh = _intOf(addr['height']);
+        if (bw <= 0 || bh <= 0) {
+          bw = _intOf(bm['width']);
+          bh = _intOf(bm['height']);
+        }
+        // 画面档位按短边判断（竖屏 1080x1920 和横屏 1920x1080 都是 1080p）
+        final short = (bw > 0 && bh > 0) ? (bw < bh ? bw : bh) : 0;
+        String? cls;
+        if (short > 0) {
+          if (short >= 1000) {
+            cls = '1080p';
+          } else if (short >= 700) {
+            cls = '720p';
+          } else if (short >= 500) {
+            cls = '540p';
+          }
+        } else {
+          if (gear.contains('1080')) {
+            cls = '1080p';
+          } else if (gear.contains('720')) {
+            cls = '720p';
+          } else if (gear.contains('540')) {
+            cls = '540p';
+          }
+        }
+        if (cls != null && rate >= (classBestRate[cls] ?? -1)) {
+          classBestRate[cls] = rate;
+          qualityUrls[cls] = url;
+        }
+        // 最高画质：按像素数（无宽高时按 gear 名里的数字）排序，再比码率
+        final pixels = (bw > 0 && bh > 0)
+            ? bw * bh
+            : _gearShortSide(gear) * _gearShortSide(gear);
+        final score = pixels * 100 + rate;
+        if (score > bestScore) {
+          bestScore = score;
+          bestUrl = url;
+        }
+      }
+    }
+    var defaultUrl = _pickPlayUrl(video['play_addr']);
+    if (defaultUrl.isEmpty) defaultUrl = bestUrl;
+    if (defaultUrl.isEmpty) return null;
+
+    final comments = <FeedComment>[];
+    final accent = _accentFor(id);
+    // 发布地点：aweme.poi_info.address_info 里有城市 / 地址 / 行政区划代码（ad_code_v2 / city_code）。
+    final poi = _map(m['poi_info']);
+    final addrInfo = _map(poi['address_info']);
+    String pick(String key) {
+      final v = addrInfo[key];
+      if (v != null && '$v'.trim().isNotEmpty) return '$v'.trim();
+      final v2 = poi[key];
+      return (v2 != null && '$v2'.trim().isNotEmpty) ? '$v2'.trim() : '';
+    }
+    final province = pick('province');
+    final city = pick('city');
+    final district = pick('district');
+    final address = pick('address');
+    final poiName = '${poi['poi_name'] ?? ''}'.trim();
+    final adCode = pick('ad_code_v2');
+    final cityCode = pick('city_code');
+    final locParts = <String>[];
+    for (final part in <String>[province, city, district]) {
+      if (part.isNotEmpty && (locParts.isEmpty || locParts.last != part)) {
+        locParts.add(part);
+      }
+    }
+    final tail = poiName.isNotEmpty ? poiName : address;
+    if (tail.isNotEmpty && (locParts.isEmpty || locParts.last != tail)) {
+      locParts.add(tail);
+    }
+    var location = locParts.join(' · ');
+    if (location.isEmpty && (adCode.isNotEmpty || cityCode.isNotEmpty)) {
+      location = '行政区 ${adCode.isNotEmpty ? adCode : cityCode}';
+    }
+    if (location.isEmpty && m['location'] is String) {
+      location = '${m['location']}'.trim();
+    }
+    return FeedItem(
+      id: id,
+      author: '${author['nickname'] ?? '抖音用户'}',
+      caption: '${m['desc'] ?? ''}',
+      music: '${music['title'] ?? ''}',
+      likes: _intOf(stats['digg_count']),
+      shares: _intOf(stats['share_count']),
+      commentCount: _intOf(stats['comment_count']),
+      accent: accent,
+      comments: comments,
+      followers: _intOf(author['follower_count']),
+      bio: '${author['signature'] ?? ''}',
+      defaultUrl: defaultUrl,
+      qualityUrls: qualityUrls,
+      avatarUrl: _firstUrl(author['avatar_thumb']),
+      bestUrl: bestUrl,
+      createTime: _intOf(m['create_time']),
+      location: location,
+      width: _intOf(video['width']),
+      height: _intOf(video['height']),
+    );
+  }
+
+  /// 广告/推广标记判断。
+  static bool _isAd(Map<String, dynamic> m) {
+    bool truthy(Object? v) => v == true || v == 1 || v == '1';
+    if (truthy(m['is_ads']) || truthy(m['is_ad'])) return true;
+    final rawAd = m['raw_ad_data'];
+    if (rawAd != null) {
+      final s = rawAd.toString();
+      if (s != 'null' && s != '{}' && s != '' && s != '[]') return true;
+    }
+    final promo = m['promotions'];
+    if (promo is List && promo.isNotEmpty) return true;
+    // follow/feed 里推广/广告创意的来源标记（普通自然流量为 null/0）
+    final adSrc = m['ad_aweme_source'];
+    if (adSrc != null && adSrc.toString() != 'null' && adSrc.toString() != '0') {
+      return true;
+    }
+    if (truthy(m['is_from_ad_auth']) || truthy(m['should_open_ad_report'])) return true;
+    final adInfo = m['ad_info'];
+    if (adInfo != null && adInfo.toString() != 'null' && adInfo.toString() != '{}') return true;
+    final commerce = m['commerce_info'];
+    if (commerce is Map && commerce.isNotEmpty) return true;
+    final rawAdData = m['ad_data'];
+    if (rawAdData != null &&
+        rawAdData.toString() != 'null' &&
+        rawAdData.toString() != '{}' &&
+        rawAdData.toString() != '[]') {
+      return true;
+    }
+    return false;
+  }
+
+  static int _gearShortSide(String gear) {
+    final match = RegExp(r'(\d{3,4})').firstMatch(gear);
+    if (match == null) return 0;
+    return int.tryParse(match.group(1) ?? '') ?? 0;
+  }
+
+  /// 弹幕：/aweme/v1/web/danmaku/get_v2/
+  static Future<List<DanmakuItem>> fetchDanmaku(String awemeId, {int durationMs = 0}) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('fetchDanmaku', {
+        'awemeId': awemeId,
+        'durationMs': durationMs,
+      });
+      return parseDanmaku(raw ?? '');
+    } catch (_) {
+      return const <DanmakuItem>[];
+    }
+  }
+
+  /// 兼容几种常见弹幕返回结构。
+  static List<DanmakuItem> parseDanmaku(String raw) {
+    if (raw.isEmpty) return const <DanmakuItem>[];
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } catch (_) {
+      return const <DanmakuItem>[];
+    }
+    if (decoded is! Map) return const <DanmakuItem>[];
+    List<Object?>? list;
+    final candidates = <Object?>[
+      decoded['danmaku_list'],
+      decoded['list'],
+      decoded['danmaku'],
+      decoded['data'],
+    ];
+    for (final c in candidates) {
+      if (c is List) {
+        list = c;
+        break;
+      }
+      if (c is Map) {
+        final inner = c['list'] ?? c['danmaku_list'] ?? c['danmaku'];
+        if (inner is List) {
+          list = inner;
+          break;
+        }
+      }
+    }
+    if (list == null) return const <DanmakuItem>[];
+    final result = <DanmakuItem>[];
+    for (final entry in list) {
+      if (entry is! Map) continue;
+      final text = douyinEmojiToUnicode('${entry['text'] ?? entry['content'] ?? ''}').trim();
+      if (text.isEmpty) continue;
+      var ms = 0;
+      final t = entry['time'] ??
+          entry['time_ms'] ??
+          entry['offset'] ??
+          entry['start_time'];
+      if (t is num) {
+        ms = t.toInt();
+        if (ms < 10000) ms = ms * 1000;
+      } else if (t is String) {
+        ms = int.tryParse(t) ?? 0;
+        if (ms < 10000) ms = ms * 1000;
+      }
+      result.add(DanmakuItem(text: text, timeMs: ms));
+    }
+    result.sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    return result;
+  }
+
+  static Map<String, dynamic> _map(Object? value) {
+    if (value is Map) return Map<String, dynamic>.from(value);
+    return <String, dynamic>{};
+  }
+
+  /// 优先用 www.douyin.com/aweme/v1/play/ 这个“播放入口”URL（会 302 到可用 CDN），
+  /// 没有时再退回 url_list 第一个。
+  static String _pickPlayUrl(Object? addr) {
+    if (addr is! Map) return '';
+    final list = addr['url_list'];
+    if (list is! List) return '';
+    String? first;
+    for (final u in list) {
+      if (u is! String || u.isEmpty) continue;
+      first ??= u;
+      if (u.contains('/aweme/v1/play')) return u;
+    }
+    return first ?? '';
+  }
+
+  static String _firstUrl(Object? addr) {
+    if (addr is! Map) return '';
+    final list = addr['url_list'];
+    if (list is List) {
+      for (final u in list) {
+        if (u is String && u.isNotEmpty) return u;
+      }
+    }
+    return '';
+  }
+
+  static int _intOf(Object? v) {
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v) ?? 0;
+    return 0;
+  }
+
+  static Color _accentFor(String id) {
+    const palette = <Color>[
+      Color(0xFF2F6BFF),
+      Color(0xFFB46A2C),
+      Color(0xFF39A861),
+      Color(0xFF8A56C9),
+      Color(0xFFD6538A),
+      Color(0xFF4AA6B8),
+    ];
+    final hash = id.codeUnits.fold<int>(0, (acc, c) => (acc * 31 + c) & 0x7fffffff);
+    return palette[hash % palette.length];
+  }
+}

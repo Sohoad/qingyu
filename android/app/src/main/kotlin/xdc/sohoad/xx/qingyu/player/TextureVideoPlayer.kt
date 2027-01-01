@@ -1,0 +1,280 @@
+package xdc.sohoad.xx.qingyu.player
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.Surface
+import androidx.annotation.OptIn
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.BandwidthMeter
+import io.flutter.view.TextureRegistry
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * 一个 ExoPlayer 实例，画面输出到 Flutter 外部纹理：
+ *  - 纹理尺寸按视频宽高比设定（短边 ≤ 720），Flutter 侧用 FittedBox 做 crop/fit/fill；
+ *  - 相邻页的播放器在屏幕外提前 prepare，滑过去直接 play 就能出画面。
+ */
+@OptIn(UnstableApi::class)
+class TextureVideoPlayer(
+    context: Context,
+    private val playerId: Int,
+    private val host: NativeVideoHost,
+    textureRegistry: TextureRegistry,
+    bandwidthMeter: BandwidthMeter,
+) {
+    private val producer: TextureRegistry.SurfaceProducer = textureRegistry.createSurfaceProducer()
+    val textureId: Long = producer.id()
+
+    private var surface: Surface? = null
+    private var videoWidth = 0
+    private var videoHeight = 0
+    private var surfaceWidth = 0
+    private var surfaceHeight = 0
+    private var disposed = false
+
+    private val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+        .setTransferListener(bandwidthMeter.transferListener)
+        .setDefaultRequestProperties(
+            mapOf(
+                "Referer" to "https://www.douyin.com/",
+                "Origin" to "https://www.douyin.com",
+                "Accept" to "*/*",
+                "User-Agent" to
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
+            ),
+        )
+        .setAllowCrossProtocolRedirects(true)
+
+    private val player: ExoPlayer = ExoPlayer.Builder(context)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(httpDataSourceFactory))
+        .build()
+        .apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+            playWhenReady = false
+        }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var positionTicker: Runnable? = null
+    private var hasMedia = false
+
+    private val listener = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            emitStatus()
+            syncTicker()
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            emitStatus()
+            syncTicker()
+        }
+
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            val w = videoSize.width
+            val h = videoSize.height
+            Log.i("myDVPlayer", "videoSize id=$playerId ${videoSize.width}x${videoSize.height}")
+            if (w > 0 && h > 0) {
+                videoWidth = w
+                videoHeight = h
+                applySurfaceSize(w, h)
+            }
+            emitStatus()
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            Log.e(
+                "myDVPlayer",
+                "player error id=$playerId code=${error.errorCodeName} msg=${error.message} cause=${error.cause}",
+            )
+            host.emitEvent(
+                mapOf(
+                    "type" to "error",
+                    "playerId" to playerId,
+                    "textureId" to textureId,
+                    "message" to (error.message ?: "播放失败"),
+                ),
+            )
+        }
+    }
+
+    init {
+        try {
+            producer.setCallback(object : TextureRegistry.SurfaceProducer.Callback {
+                override fun onSurfaceAvailable() {
+                    if (!disposed) attachSurface()
+                }
+
+                override fun onSurfaceDestroyed() {
+                    if (disposed) return
+                    player.clearVideoSurface()
+                    surface = null
+                }
+            })
+        } catch (t: Throwable) {
+            Log.w("myDVPlayer", "setCallback failed: ${t.message}")
+        }
+        player.addListener(listener)
+    }
+
+    /** 预加载或播放：autoPlay=false 时 prepare 后停在首帧等待 play()。 */
+    fun prepare(url: String, autoPlay: Boolean, widthHint: Int, heightHint: Int) {
+        hasMedia = true
+        if (widthHint > 0 && heightHint > 0) {
+            videoWidth = widthHint
+            videoHeight = heightHint
+            applySurfaceSize(widthHint, heightHint)
+        } else if (surfaceWidth == 0) {
+            applySurfaceSize(720, 1280)
+        }
+        attachSurface()
+        player.setMediaItem(MediaItem.fromUri(url))
+        player.prepare()
+        player.playWhenReady = autoPlay
+        Log.i("myDVPlayer", "prepare id=$playerId autoPlay=$autoPlay size=${surfaceWidth}x${surfaceHeight} url=${url.take(80)}")
+    }
+
+    fun play() {
+        if (!hasMedia) return
+        player.play()
+    }
+
+    fun pause() {
+        player.pause()
+    }
+
+    fun seekTo(positionMs: Long) {
+        player.seekTo(positionMs.coerceAtLeast(0L))
+    }
+
+    fun setSpeed(rate: Float) {
+        try {
+            player.setPlaybackSpeed(rate.coerceIn(0.25f, 4.0f))
+        } catch (t: Throwable) {
+            Log.w("myDVPlayer", "setSpeed failed: ${t.message}")
+        }
+    }
+
+    fun setLoop(loop: Boolean) {
+        player.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+
+    private fun applySurfaceSize(w: Int, h: Int) {
+        val shortSide = min(w, h).toFloat()
+        if (shortSide <= 0f) return
+        val scale = if (shortSide > 720f) 720f / shortSide else 1f
+        val sw = max(2, (w * scale).roundToInt())
+        val sh = max(2, (h * scale).roundToInt())
+        if (sw == surfaceWidth && sh == surfaceHeight) return
+        surfaceWidth = sw
+        surfaceHeight = sh
+        try {
+            producer.setSize(sw, sh)
+        } catch (t: Throwable) {
+            Log.w("myDVPlayer", "setSize failed: ${t.message}")
+        }
+        attachSurface()
+    }
+
+    private fun attachSurface() {
+        if (disposed) return
+        if (surfaceWidth == 0 || surfaceHeight == 0) {
+            surfaceWidth = 720
+            surfaceHeight = 1280
+            try {
+                producer.setSize(surfaceWidth, surfaceHeight)
+            } catch (_: Throwable) {
+            }
+        }
+        val s = try {
+            producer.surface
+        } catch (t: Throwable) {
+            Log.w("myDVPlayer", "getSurface failed: ${t.message}")
+            null
+        } ?: return
+        if (surface === s) return
+        surface = s
+        player.setVideoSurface(s)
+    }
+
+    private fun emitStatus() {
+        val state = when (player.playbackState) {
+            Player.STATE_IDLE -> "idle"
+            Player.STATE_BUFFERING -> "buffering"
+            Player.STATE_READY -> "ready"
+            Player.STATE_ENDED -> "ended"
+            else -> "idle"
+        }
+        host.emitEvent(
+            mapOf(
+                "type" to "status",
+                "playerId" to playerId,
+                "textureId" to textureId,
+                "state" to state,
+                "buffering" to (player.playbackState == Player.STATE_BUFFERING),
+                "isPlaying" to player.isPlaying,
+                "positionMs" to player.currentPosition,
+                "durationMs" to player.duration.coerceAtLeast(0L),
+                "videoWidth" to videoWidth,
+                "videoHeight" to videoHeight,
+            ),
+        )
+    }
+
+    private fun syncTicker() {
+        positionTicker?.let(handler::removeCallbacks)
+        positionTicker = null
+        if (disposed || !player.isPlaying) return
+        val ticker = object : Runnable {
+            override fun run() {
+                if (disposed) return
+                host.emitEvent(
+                    mapOf(
+                        "type" to "position",
+                        "playerId" to playerId,
+                        "textureId" to textureId,
+                        "positionMs" to player.currentPosition,
+                        "durationMs" to player.duration.coerceAtLeast(0L),
+                    ),
+                )
+                handler.postDelayed(this, POSITION_INTERVAL_MS)
+            }
+        }
+        positionTicker = ticker
+        handler.post(ticker)
+    }
+
+    fun dispose() {
+        if (disposed) return
+        disposed = true
+        positionTicker?.let(handler::removeCallbacks)
+        positionTicker = null
+        try {
+            player.removeListener(listener)
+            player.clearVideoSurface()
+            player.release()
+        } catch (t: Throwable) {
+            Log.w("myDVPlayer", "release failed: ${t.message}")
+        }
+        try {
+            producer.release()
+        } catch (t: Throwable) {
+            Log.w("myDVPlayer", "producer release failed: ${t.message}")
+        }
+        surface = null
+        host.onPlayerDisposed(playerId)
+    }
+
+    private companion object {
+        const val POSITION_INTERVAL_MS = 200L
+    }
+}

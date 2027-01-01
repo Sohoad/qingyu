@@ -1,0 +1,146 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+
+/// Kotlin 端多实例 ExoPlayer 的 Dart 桥（外部纹理版）。
+///
+/// - 每个播放器由 `create()` 创建，返回 `{playerId, textureId}`；
+/// - 画面用 Flutter 的 `Texture(textureId: …)` 渲染，滚动/手势全部在 Flutter 渲染树里；
+/// - 方法通道：`mydv/player`（所有方法都带 playerId）；
+/// - 事件通道：`mydv/player_events`（status / position / error，带 playerId、textureId）。
+class NativeVideoPlayer {
+  NativeVideoPlayer._();
+
+  static final NativeVideoPlayer instance = NativeVideoPlayer._();
+
+  static const MethodChannel _methods = MethodChannel('mydv/player');
+  static const EventChannel _eventsChannel = EventChannel('mydv/player_events');
+
+  final StreamController<Map<String, Object?>> _events =
+      StreamController<Map<String, Object?>>.broadcast();
+
+  Stream<Map<String, Object?>> get events => _events.stream;
+
+  StreamSubscription<dynamic>? _subscription;
+
+  void attachEventStream() {
+    _subscription ??= _eventsChannel.receiveBroadcastStream().listen(
+      (dynamic event) {
+        if (event is Map) {
+          _events.add(Map<String, Object?>.from(event));
+        }
+      },
+      onError: (Object error) {
+        _events.add(<String, Object?>{
+          'type': 'error',
+          'playerId': -1,
+          'message': error.toString(),
+        });
+      },
+    );
+  }
+
+  /// 新建一个原生播放器，返回 `{playerId, textureId}`；失败返回 null。
+  Future<Map<String, Object?>?> create() async {
+    try {
+      final result = await _methods.invokeMapMethod<String, Object?>('create');
+      if (result == null) return null;
+      final playerId = (result['playerId'] as num?)?.toInt();
+      final textureId = (result['textureId'] as num?)?.toInt();
+      if (playerId == null || textureId == null) return null;
+      return <String, Object?>{'playerId': playerId, 'textureId': textureId};
+    } on MissingPluginException {
+      return null;
+    } on PlatformException catch (error) {
+      _events.add(<String, Object?>{
+        'type': 'error',
+        'playerId': -1,
+        'message': error.message ?? error.code,
+      });
+      return null;
+    }
+  }
+
+  Future<void> dispose(int playerId) =>
+      _invoke('dispose', {'playerId': playerId});
+
+  Future<void> prepare(
+    int playerId,
+    String url, {
+    bool autoPlay = false,
+    int videoWidth = 0,
+    int videoHeight = 0,
+  }) =>
+      _invoke('prepare', {
+        'playerId': playerId,
+        'url': url,
+        'autoPlay': autoPlay,
+        'videoWidth': videoWidth,
+        'videoHeight': videoHeight,
+      });
+
+  Future<void> play(int playerId) => _invoke('play', {'playerId': playerId});
+
+  Future<void> pause(int playerId) => _invoke('pause', {'playerId': playerId});
+
+  Future<void> seekTo(int playerId, Duration position) => _invoke('seekTo', {
+        'playerId': playerId,
+        'positionMs': position.inMilliseconds,
+      });
+
+  Future<void> setLoop(int playerId, bool loop) =>
+      _invoke('setLoop', {'playerId': playerId, 'loop': loop});
+
+  Future<void> setSpeed(int playerId, double speed) =>
+      _invoke('setSpeed', {'playerId': playerId, 'speed': speed});
+
+  /// 用系统 Intent 打开外部链接（酷安 / Telegram / QQ 频道等）。
+  Future<void> openUrl(String url) =>
+      _invoke('openUrl', {'url': url});
+
+  /// 估算当前网速（bit/s，-1 表示不可用）。
+  Future<int> getBandwidthEstimate() async {
+    try {
+      final v = await _methods.invokeMethod<num>('getBandwidth');
+      return v?.toInt() ?? -1;
+    } on MissingPluginException {
+      return -1;
+    } on PlatformException {
+      return -1;
+    }
+  }
+
+  /// 取视频指定时刻的一帧（JPEG 字节），给进度条拖动预览。
+  Future<Uint8List?> fetchThumbnail(String url, Duration position, {int maxWidth = 320}) async {
+    try {
+      return await _methods.invokeMethod<Uint8List>('thumbnail', {
+        'url': url,
+        'positionMs': position.inMilliseconds,
+        'maxWidth': maxWidth,
+      });
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// 原生 logcat 打点（tag myDVFeed），release 包也能看到。
+  void log(String message) {
+    _methods.invokeMethod<void>('log', {'message': message}).catchError((_) {});
+  }
+
+  Future<void> _invoke(String method, Map<String, Object?> args) async {
+    try {
+      await _methods.invokeMethod<void>(method, args);
+    } on MissingPluginException {
+      // 非 Android 环境直接忽略。
+    } on PlatformException catch (error) {
+      _events.add(<String, Object?>{
+        'type': 'error',
+        'playerId': args['playerId'],
+        'message': error.message ?? error.code,
+      });
+    }
+  }
+}

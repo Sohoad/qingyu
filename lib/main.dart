@@ -1,0 +1,60 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'douyin/emoji_catalog.dart';
+import 'feed/feed_controller.dart';
+import 'feed/feed_page.dart';
+import 'player/native_player.dart';
+import 'settings/settings_controller.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // 横竖屏都支持：随设备旋转（不含倒置竖屏）。
+  await SystemChrome.setPreferredOrientations([
+    DeviceOrientation.portraitUp,
+    DeviceOrientation.landscapeLeft,
+    DeviceOrientation.landscapeRight,
+  ]);
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    statusBarIconBrightness: Brightness.light,
+    systemNavigationBarColor: Colors.black,
+    systemNavigationBarIconBrightness: Brightness.light,
+  ));
+
+  final prefs = await SharedPreferences.getInstance();
+  final settings = SettingsController(prefs);
+  final player = NativeVideoPlayer.instance;
+  player.attachEventStream();
+  final controller = FeedController(player: player, settings: settings);
+  // 预拉网页版表情表（拉不到就自动退回系统 Emoji，不阻塞启动）。
+  EmojiCatalog.instance.ensureLoaded();
+
+  runApp(MyDvApp(controller: controller));
+}
+
+class MyDvApp extends StatelessWidget {
+  const MyDvApp({super.key, required this.controller});
+
+  final FeedController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: '轻遇',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        brightness: Brightness.dark,
+        scaffoldBackgroundColor: Colors.black,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFFFF2C55),
+          brightness: Brightness.dark,
+        ),
+        useMaterial3: true,
+      ),
+      home: FeedPage(controller: controller),
+    );
+  }
+}

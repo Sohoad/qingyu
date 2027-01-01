@@ -1,0 +1,936 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../douyin/douyin_api.dart';
+import '../player/native_player.dart';
+import '../player/video_quality.dart';
+import '../player/video_scale_mode.dart';
+import '../settings/settings_controller.dart';
+import 'feed_item.dart';
+import 'sample_feed.dart';
+
+/// 每个页面一个原生播放器句柄（ExoPlayer 渲染到 Flutter 外部纹理）。
+class _PlayerHandle {
+  _PlayerHandle({required this.playerId, required this.textureId});
+
+  final int playerId;
+  final int textureId;
+  String? preparedUrl;
+  int videoWidth = 0;
+  int videoHeight = 0;
+}
+
+/// 竖滑视频流状态机（外部纹理版）：
+/// - 每个页面一个 ExoPlayer，画面是 Flutter 的 Texture，滚动/手势全部走 Flutter；
+/// - 常驻窗口 [index-1, index+2]：当前页播放，后面两条提前 prepare 好（首帧就绪），
+///   滑过去直接 play；窗口外的播放器释放；
+/// - 控件只在暂停时显示；滑动切换后复位为播放态。
+class FeedController extends ChangeNotifier {
+  FeedController({required this.player, required this.settings}) {
+    // 先把持久化的设置读回来（循环播放等），避免重启后又变回默认。
+    _looping = settings.loop;
+    _watchedIds.addAll(settings.history.map((e) => e.id));
+    _subscription = player.events.listen(_onEvent);
+    _autoQualityTimer =
+        Timer.periodic(const Duration(seconds: 3), (_) => _autoQualityTick());
+  }
+
+  final NativeVideoPlayer player;
+  final SettingsController settings;
+  StreamSubscription<Map<String, Object?>>? _subscription;
+
+  List<FeedItem> _items = const <FeedItem>[];
+  int _index = 0;
+  bool _paused = false;
+  bool _buffering = false;
+  bool _looping = true;
+  bool _pausedBySystem = false;
+  Duration _position = Duration.zero;
+  Duration _duration = Duration.zero;
+  String? _error;
+  String? _feedError;
+  bool _feedLoading = true;
+  bool _hasFeed = false;
+  final Set<String> _likedIds = <String>{};
+  final Map<int, _PlayerHandle> _players = <int, _PlayerHandle>{}; // pageIndex -> 播放器
+  final Set<int> _creating = <int>{};
+  int _generation = 0;
+  int _refreshIndex = 1;
+  String _feedCursor = '0';
+  bool _feedHasMore = true;
+  final Set<String> _seenIds = <String>{};
+  int _jumpToken = 0;
+  int? _pendingJumpPage;
+  bool _pendingJumpAnimate = false;
+  bool _endingHandled = false;
+  bool _loadingMore = false;
+  bool _zoomLocked = false;
+  final Set<String> _thumbProbed = <String>{};
+  VideoQuality _autoChosen = VideoQuality.p1080;
+  Timer? _autoQualityTimer;
+  bool _autoSwitchInFlight = false;
+  double _commentInset = 0;
+  bool _commentsOpen = false;
+  final Map<String, List<DanmakuItem>> _danmaku = <String, List<DanmakuItem>>{};
+  final Set<String> _danmakuLoading = <String>{};
+  final Set<String> _watchedIds = <String>{};
+  final Map<String, Duration> _positions = <String, Duration>{};
+  double _tempSpeed = 0;
+
+  bool get hasDanmakuSupport => true;
+
+  List<FeedItem> get items => _items;
+  int get index => _index;
+  FeedItem get current => _items[_index];
+  bool get paused => _paused;
+  bool get buffering => _buffering;
+  bool get looping => _looping;
+  bool get feedLoading => _feedLoading;
+  bool get hasFeed => _hasFeed;
+  String? get error => _error;
+  String? get feedError => _feedError;
+  Duration get position => _position;
+  Duration get duration => _duration;
+  VideoScaleMode get scaleMode => settings.scaleMode;
+  VideoQuality get quality => settings.quality;
+
+  /// 控件（顶部标签、右侧按钮、标题、进度条、设置按钮）只在暂停时显示；
+  /// 评论区打开时这些控件全部隐藏（只留视频/弹幕和评论区）。
+  bool get showControls => _paused && !_commentsOpen;
+
+  bool get commentsOpen => _commentsOpen;
+
+  /// 评论区打开/关闭：打开时隐藏右侧控件、文案、顶栏。
+  void setCommentsOpen(bool value) {
+    if (_commentsOpen == value) return;
+    _commentsOpen = value;
+    notifyListeners();
+  }
+
+  /// 视频被双指放大后锁定分页（单指拖动改为平移放大区域）。
+  bool get zoomLocked => _zoomLocked;
+
+  /// 列表被从头裁剪/需要切页时自增；FeedPage 看到变化就去 pendingJumpPage（没给就回当前页）。
+  int get jumpToken => _jumpToken;
+  int? get pendingJumpPage => _pendingJumpPage;
+  bool get pendingJumpAnimate => _pendingJumpAnimate;
+
+  void consumePendingJump() {
+    _pendingJumpPage = null;
+    _pendingJumpAnimate = false;
+  }
+
+  /// 请求 FeedPage 切到某页（animate=true 用切换动画，时长取设置里的 ms）。
+  void requestJump(int page, {bool animate = false}) {
+    if (page < 0 || page >= _items.length) return;
+    _pendingJumpPage = page;
+    _pendingJumpAnimate = animate;
+    _jumpToken++;
+    notifyListeners();
+  }
+
+  /// 从播放历史点一条：先请求详情拿新鲜播放地址，拿不到就用历史里的旧数据。
+  /// 已在列表里就刷新该条并跳过去；不在就插到当前条后面再跳。
+  Future<String?> playFromHistory(FeedItem saved) async {
+    FeedItem? fresh;
+    try {
+      fresh = await DouyinApi.fetchAwemeDetail(saved.id);
+    } catch (_) {
+      fresh = null;
+    }
+    final item = fresh ?? saved;
+    if (item.defaultUrl.isEmpty && item.bestUrl.isEmpty) {
+      return '拿不到这条视频的播放地址';
+    }
+    player.log('playFromHistory ${saved.id} fresh=${fresh != null}');
+    final existing = _items.indexWhere((e) => e.id == saved.id);
+    if (existing >= 0) {
+      final copy = <FeedItem>[..._items];
+      copy[existing] = item;
+      _items = List<FeedItem>.unmodifiable(copy);
+      // 让该页重新 prepare 新地址。
+      final h = _players[existing];
+      if (h != null) h.preparedUrl = null;
+      requestJump(existing, animate: true);
+      return null;
+    }
+    final insertAt = (_index + 1).clamp(0, _items.length);
+    _items = List<FeedItem>.unmodifiable(
+      <FeedItem>[..._items.sublist(0, insertAt), item, ..._items.sublist(insertAt)],
+    );
+    _seenIds.add(item.id);
+    final moved = <int, _PlayerHandle>{};
+    _players.forEach((idx, h) {
+      moved[idx >= insertAt ? idx + 1 : idx] = h;
+    });
+    _players
+      ..clear()
+      ..addAll(moved);
+    requestJump(insertAt, animate: true);
+    return null;
+  }
+
+  /// 打开评论区且开启“视频同步上移”时，底部留给评论区的像素高度。
+  double get commentInset => _commentInset;
+
+  void setCommentInset(double value) {
+    final v = value < 0 ? 0.0 : value;
+    if ((v - _commentInset).abs() < 0.5) return;
+    _commentInset = v;
+    notifyListeners();
+  }
+
+  /// 当前视频实际使用的播放地址（含清晰度策略）。
+  String get currentUrl => hasFeed && _items.isNotEmpty ? _urlForItem(current) : '';
+
+  /// 当前视频的弹幕。
+  List<DanmakuItem> get currentDanmaku =>
+      hasFeed && _items.isNotEmpty ? (_danmaku[current.id] ?? const <DanmakuItem>[]) : const <DanmakuItem>[];
+
+  String _urlForItem(FeedItem item) {
+    final q = settings.quality;
+    if (q == VideoQuality.auto) {
+      if (settings.autoMaxQuality) return item.bestQualityUrl;
+      return item.urlFor(_autoChosen);
+    }
+    return item.urlFor(q);
+  }
+
+  Future<void> _autoQualityTick() async {
+    if (!_hasFeed || settings.quality != VideoQuality.auto) return;
+    if (settings.autoMaxQuality || _paused || _error != null) return;
+    if (_autoSwitchInFlight) return;
+    final bps = await player.getBandwidthEstimate();
+    if (bps <= 0) return;
+    final target = bps >= 2500000
+        ? VideoQuality.p1080
+        : (bps >= 1200000 ? VideoQuality.p720 : VideoQuality.p540);
+    if (target == _autoChosen) return;
+    _autoChosen = target;
+    player.log('auto quality bps=$bps -> ${target.id}');
+    await _reloadCurrentForQuality();
+  }
+
+  Future<void> _reloadCurrentForQuality() async {
+    final handle = _players[_index];
+    if (handle == null || !_hasFeed || _items.isEmpty) return;
+    final item = current;
+    final url = _urlForItem(item);
+    if (handle.preparedUrl == url) return;
+    final saved = _position;
+    final wasPaused = _paused;
+    _autoSwitchInFlight = true;
+    try {
+      handle.preparedUrl = url;
+      _buffering = true;
+      notifyListeners();
+      await player.prepare(
+        handle.playerId,
+        url,
+        autoPlay: !wasPaused,
+        videoWidth: item.width,
+        videoHeight: item.height,
+      );
+      if (saved > Duration.zero) {
+        await player.seekTo(handle.playerId, saved);
+      }
+    } finally {
+      _autoSwitchInFlight = false;
+    }
+  }
+
+  void setZoomLocked(bool value) {
+    if (_zoomLocked == value) return;
+    _zoomLocked = value;
+    notifyListeners();
+  }
+
+  int? get _currentPlayerId => _players[_index]?.playerId;
+
+  /// 第 pageIndex 页的纹理 id（尚未创建/已释放时为 null）。
+  int? textureIdFor(int pageIndex) => _players[pageIndex]?.textureId;
+
+  /// 第 pageIndex 页视频宽高比（宽/高），未知时默认竖屏 9:16。
+  double aspectFor(int pageIndex) {
+    final handle = _players[pageIndex];
+    final w = handle?.videoWidth ?? 0;
+    final h = handle?.videoHeight ?? 0;
+    if (w > 0 && h > 0) return w / h;
+    if (pageIndex >= 0 && pageIndex < _items.length) {
+      final item = _items[pageIndex];
+      if (item.width > 0 && item.height > 0) return item.width / item.height;
+    }
+    return 9 / 16;
+  }
+
+  bool isLiked(FeedItem item) => _likedIds.contains(item.id);
+
+  /// 点赞：本地先切换，同时调抖音点赞接口（没登录/凭据时接口会被拒，本地状态保留）。
+  Future<void> toggleLike(FeedItem item) async {
+    final nowLiked = !_likedIds.remove(item.id);
+    if (nowLiked) _likedIds.add(item.id);
+    notifyListeners();
+    final ok = await DouyinApi.diggAweme(item.id, nowLiked);
+    player.log('digg ${item.id} liked=$nowLiked apiOk=$ok');
+  }
+
+  /// 不感兴趣：调抖音不感兴趣接口，并把这条从当前列表移除、接着播下一条。
+  Future<String?> dislikeCurrent() async {
+    if (!_hasFeed || _items.isEmpty) return '没有可操作的视频';
+    final item = current;
+    var ok = false;
+    try {
+      ok = await DouyinApi.dislikeAweme(item.id);
+    } catch (_) {
+      ok = false;
+    }
+    player.log('dislike ${item.id} apiOk=$ok');
+    // 本地移出，接着播下一条
+    final removeAt = _index;
+    final next = <FeedItem>[..._items]..removeAt(removeAt);
+    final removedHandle = _players.remove(removeAt);
+    if (removedHandle != null) player.dispose(removedHandle.playerId);
+    final moved = <int, _PlayerHandle>{};
+    _players.forEach((idx, h) {
+      moved[idx > removeAt ? idx - 1 : idx] = h;
+    });
+    _players
+      ..clear()
+      ..addAll(moved);
+    if (next.isEmpty) {
+      notifyListeners();
+      await reloadFeed();
+    } else {
+      _items = List<FeedItem>.unmodifiable(next);
+      if (_index >= _items.length) _index = _items.length - 1;
+      _endingHandled = false;
+      _paused = false;
+      _pausedBySystem = false;
+      _error = null;
+      _buffering = true;
+      _position = Duration.zero;
+      _duration = Duration.zero;
+      notifyListeners();
+      await _syncWindow(playCurrent: true);
+      unawaited(_ensureDanmaku(current));
+      _watchedIds.add(current.id);
+      unawaited(settings.addHistory(current));
+      if (_index >= _items.length - 8) unawaited(_loadMore());
+    }
+    return ok ? null : '接口未生效（需要登录/互动凭据），已在本地移除该视频';
+  }
+
+  // ---------------- 数据源 ----------------
+
+  Future<void> init() async {
+    await reloadFeed();
+  }
+
+  Future<void> reloadFeed() async {
+    _feedLoading = true;
+    _feedError = null;
+    notifyListeners();
+    try {
+      // 重启后也要把播放历史里的过滤掉：第一页不足 4 条未播过的就继续翻页补，
+      // 一直补到有足够的没看过的视频（最多翻 4 页）；全被过滤才降级用第一页。
+      final watched = <String>{..._watchedIds};
+      final collected = <FeedItem>[];
+      final seen = <String>{};
+      var firstPage = <FeedItem>[];
+      // 重启后从上次刷到的游标继续拉（推荐流），找不到没看过的才回退第一页。
+      var cursor = settings.feedCursor.isEmpty ? '0' : settings.feedCursor;
+      var hasMore = true;
+      var pages = 0;
+      while (pages < 8 && collected.length < 4 && hasMore) {
+        final prevCursor = cursor;
+        final page = await DouyinApi.fetchFeed(
+          count: 20,
+          refreshIndex: 1 + pages,
+          cursor: cursor,
+        );
+        if (page.items.isEmpty) break;
+        if (pages == 0) firstPage = page.items;
+        cursor = page.cursor;
+        hasMore = page.hasMore;
+        pages++;
+        for (final item in page.items) {
+          if (!seen.add(item.id)) continue;
+          if (watched.contains(item.id)) continue;
+          collected.add(item);
+        }
+        if (cursor == prevCursor) break;
+      }
+      player.log('reload pages=$pages collected=${collected.length} watched=${watched.length}');
+      var needBackfill = false;
+      if (collected.isEmpty) {
+        // 先降级显示第一页（保证有内容），后台继续翻页找没看过的。
+        collected.addAll(firstPage);
+        needBackfill = true;
+      }
+      if (collected.isEmpty) {
+        throw StateError('接口返回空的视频列表（可能需要填写抖音网页版 Cookie）');
+      }
+      _feedCursor = cursor;
+      _feedHasMore = hasMore;
+      unawaited(settings.setFeedCursor(cursor));
+      await _applyFeed(collected);
+      if (needBackfill) unawaited(_loadMore());
+    } catch (e) {
+      player.log('reloadFeed error: $e');
+      _feedLoading = false;
+      _feedError = '$e';
+      notifyListeners();
+    }
+  }
+
+  /// 加载失败时的兜底：先用演示数据（方便继续测播放器）。
+  void useDemoFeed() {
+    _applyFeed(kSampleFeed);
+  }
+
+  Future<void> _applyFeed(List<FeedItem> list) async {
+    _generation++;
+    _disposeAllPlayers();
+    _refreshIndex = 1;
+    _positions.clear();
+    _tempSpeed = 0;
+    final incoming = list;
+    _seenIds
+      ..clear()
+      ..addAll(incoming.map((e) => e.id));
+    _items = List<FeedItem>.unmodifiable(incoming);
+    final list2 = incoming;
+    player.log(
+      'feed applied count=${list2.length} raw=${list.length} skippedAds=${DouyinApi.lastSkippedAds} '
+      'skippedLow=${DouyinApi.lastSkippedLow} '
+      'scaleMode=${settings.scaleMode.id} '
+      'dims=${list2.take(8).map((e) => '${e.width}x${e.height}').join(',')} '
+      'locs=${list2.take(6).map((e) => e.location).where((s) => s.isNotEmpty).join(" | ")}',
+    );
+    _index = 0;
+    _feedLoading = false;
+    _feedError = null;
+    _hasFeed = true;
+    _error = null;
+    _buffering = true;
+    _paused = false;
+    _pausedBySystem = false;
+    _zoomLocked = false;
+    _position = Duration.zero;
+    _duration = Duration.zero;
+    notifyListeners();
+    await _syncWindow(playCurrent: true);
+    unawaited(_ensureDanmaku(current));
+    _endingHandled = false;
+    _watchedIds.add(current.id);
+    unawaited(settings.addHistory(current).then((_) {
+      player.log('history size=${settings.history.length}');
+    }));
+    // 预缓存后面 6 条，数据不够就立刻再拉。
+    if (_items.length - _index < 9) unawaited(_loadMore());
+  }
+
+  /// 实时分页：follow/feed 用 cursor 翻页；按 aweme_id 全局去重（刷过的绝不重复出现）；
+  /// 某一页全是重复时自动拿新 cursor 再翻，最多连翻 4 次。
+  Future<void> _loadMore({int retries = 0, int chain = 0}) async {
+    if (_loadingMore || !_hasFeed || !_feedHasMore) return;
+    _loadingMore = true;
+    final gen = _generation;
+    try {
+      _refreshIndex++;
+      final page = await DouyinApi.fetchFeed(
+        count: 20,
+        refreshIndex: _refreshIndex,
+        cursor: _feedCursor,
+      );
+      if (gen != _generation) return;
+      final cursorChanged = page.cursor != _feedCursor;
+      _feedCursor = page.cursor;
+      _feedHasMore = page.hasMore;
+      unawaited(settings.setFeedCursor(_feedCursor));
+      final fresh = <FeedItem>[];
+      for (final item in page.items) {
+        if (!_seenIds.add(item.id)) continue;
+        // 已播过的（播放历史）直接过滤，除非用户手动从历史里点播。
+        if (_watchedIds.contains(item.id)) continue;
+        fresh.add(item);
+      }
+      player.log(
+        'loadMore idx=$_refreshIndex got=${page.items.length} fresh=${fresh.length} '
+        'total=${_items.length + fresh.length} cursor=$_feedCursor cursorChanged=$cursorChanged '
+        'hasMore=$_feedHasMore dims=${fresh.take(8).map((e) => '${e.width}x${e.height}').join(',')}',
+      );
+      if (fresh.isNotEmpty) {
+        _items = List<FeedItem>.unmodifiable([..._items, ...fresh]);
+        notifyListeners();
+        await _syncWindow(playCurrent: false);
+        if (chain < 4 && _items.length - _index < 9) {
+          _loadingMore = false;
+          await _loadMore(retries: 0, chain: chain + 1);
+          return;
+        }
+      } else if (_feedHasMore && retries < 8 && cursorChanged) {
+        _loadingMore = false;
+        await _loadMore(retries: retries + 1);
+        return;
+      }
+    } catch (e) {
+      player.log('loadMore error: $e');
+    } finally {
+      _loadingMore = false;
+    }
+  }
+
+  /// 刷得够多以后，把前面看过的视频从列表/播放器/弹幕缓存里清掉（保留身后 12 条）。
+  void _trimHistory() {
+    if (_items.length <= 60 || _index < 30) return;
+    final drop = _index - 12;
+    if (drop <= 0) return;
+    final dropIds = _items.take(drop).map((e) => e.id).toSet();
+    _items = List<FeedItem>.unmodifiable(_items.sublist(drop));
+    final moved = <int, _PlayerHandle>{};
+    final dropped = <_PlayerHandle>[];
+    _players.forEach((idx, h) {
+      if (idx < drop) {
+        dropped.add(h);
+      } else {
+        moved[idx - drop] = h;
+      }
+    });
+    _players
+      ..clear()
+      ..addAll(moved);
+    for (final h in dropped) {
+      player.dispose(h.playerId);
+    }
+    for (final id in dropIds) {
+      _danmaku.remove(id);
+      _positions.remove(id);
+    }
+    _index -= drop;
+    _pendingJumpPage = _index;
+    _pendingJumpAnimate = false;
+    _jumpToken++;
+    player.log('trim history drop=$drop index=$_index total=${_items.length}');
+    notifyListeners();
+  }
+
+  void _disposeAllPlayers() {
+    final old = _players.values.toList();
+    _players.clear();
+    _creating.clear();
+    for (final h in old) {
+      player.dispose(h.playerId);
+    }
+  }
+
+  // ---------------- 播放器窗口管理 ----------------
+
+  /// 维护常驻窗口：当前页 + 前 1 条 + 后 2 条。窗口外的播放器释放。
+  Future<void> _syncWindow({required bool playCurrent}) async {
+    if (!_hasFeed || _items.isEmpty) return;
+    final gen = _generation;
+    final window = <int>{};
+    for (var i = _index - 1; i <= _index + 6; i++) {
+      if (i >= 0 && i < _items.length) window.add(i);
+    }
+    final stale = _players.keys.where((k) => !window.contains(k)).toList();
+    for (final k in stale) {
+      final h = _players.remove(k);
+      if (h != null) player.dispose(h.playerId);
+    }
+    for (final i in window) {
+      var handle = _players[i];
+      if (handle == null) {
+        if (_creating.contains(i)) continue;
+        _creating.add(i);
+        final res = await player.create();
+        player.log('create page=$i res=$res');
+        _creating.remove(i);
+        if (gen != _generation) {
+          final pid = (res?['playerId'] as num?)?.toInt();
+          if (pid != null) player.dispose(pid);
+          return;
+        }
+        if (res == null) continue;
+        handle = _PlayerHandle(
+          playerId: (res['playerId'] as num).toInt(),
+          textureId: (res['textureId'] as num).toInt(),
+        );
+        _players[i] = handle;
+        player.log('player created page=$i id=${handle.playerId} texture=${handle.textureId}');
+        notifyListeners();
+      }
+      final item = _items[i];
+      final url = _urlForItem(item);
+      final isCurrent = i == _index;
+      if (handle.preparedUrl != url) {
+        handle.preparedUrl = url;
+        await player.setLoop(handle.playerId, _looping);
+        await player.prepare(
+          handle.playerId,
+          url,
+          autoPlay: isCurrent && playCurrent,
+          videoWidth: item.width,
+          videoHeight: item.height,
+        );
+        await player.setSpeed(
+          handle.playerId,
+          isCurrent && _tempSpeed > 0 ? _tempSpeed : settings.playbackSpeed,
+        );
+        if (isCurrent) {
+          _buffering = true;
+          _error = null;
+          _position = Duration.zero;
+          _duration = Duration.zero;
+          notifyListeners();
+          unawaited(_probeThumb(url));
+        }
+      } else if (isCurrent && playCurrent) {
+        await player.play(handle.playerId);
+      }
+    }
+  }
+
+  /// 诊断：当前视频准备后抽一帧，确认进度条预览（MediaMetadataRetriever）能取到帧。
+  Future<void> _probeThumb(String url) async {
+    if (!_thumbProbed.add(url)) return;
+    final bytes = await player.fetchThumbnail(url, const Duration(seconds: 1));
+    final short = url.length > 70 ? url.substring(0, 70) : url;
+    player.log('thumb probe len=${bytes?.length ?? -1} url=$short');
+  }
+
+  /// 滑到下一/上一条：旧页暂停回零，新页（已预加载）直接播放，控件复位为隐藏。
+  Future<void> onPageChanged(int index) async {
+    player.log('onPageChanged -> $index');
+    if (index == _index || index < 0 || index >= _items.length) return;
+    _rememberPosition();
+    _tempSpeed = 0;
+    final old = _players[_index];
+    if (old != null) {
+      await player.pause(old.playerId);
+    }
+    _index = index;
+    _endingHandled = false;
+    _zoomLocked = false;
+    _paused = false;
+    _pausedBySystem = false;
+    _error = null;
+    _buffering = true;
+    _position = Duration.zero;
+    _duration = Duration.zero;
+    notifyListeners();
+    await _syncWindow(playCurrent: true);
+    // 切回之前看过的视频：接着上次的位置播（而不是从头）。
+    final saved = _positions[current.id];
+    final curHandle = _players[_index];
+    if (saved != null && saved > Duration.zero && curHandle != null) {
+      await player.seekTo(curHandle.playerId, saved);
+      _position = saved;
+      notifyListeners();
+    }
+    unawaited(_ensureDanmaku(current));
+    _watchedIds.add(current.id);
+    unawaited(settings.addHistory(current));
+    _trimHistory();
+    // 后面不足 6 条就继续拉实时流。
+    if (_index >= _items.length - 8) {
+      unawaited(_loadMore());
+    }
+  }
+
+  /// 记住当前视频播放位置（切走前调用）；已播完的记为零（下次从头）。
+  void _rememberPosition() {
+    if (!_hasFeed || _items.isEmpty) return;
+    final id = _items[_index].id;
+    final pos = _position;
+    if (pos <= Duration.zero) return;
+    final dur = _duration;
+    if (dur > Duration.zero &&
+        pos >= dur - const Duration(milliseconds: 500)) {
+      _positions.remove(id);
+    } else {
+      _positions[id] = pos;
+    }
+  }
+
+  // ---------------- 倍速控制 ----------------
+
+  /// 设置常规播放倍率，并应用到所有已创建的播放器。
+  Future<void> setPlaybackSpeed(double v) async {
+    await settings.setPlaybackSpeed(v);
+    final rate = settings.playbackSpeed;
+    for (final h in _players.values) {
+      await player.setSpeed(h.playerId, rate);
+    }
+    notifyListeners();
+  }
+
+  /// 长按快进期间的临时倍率（1.5 / 2.0 / 3.0），松手用 clearTempSpeed 恢复。
+  Future<void> setTempSpeed(double rate) async {
+    if ((_tempSpeed - rate).abs() < 0.001) return;
+    _tempSpeed = rate;
+    final pid = _currentPlayerId;
+    if (pid != null) await player.setSpeed(pid, rate);
+  }
+
+  Future<void> clearTempSpeed() async {
+    if (_tempSpeed <= 0) return;
+    _tempSpeed = 0;
+    final pid = _currentPlayerId;
+    if (pid != null) await player.setSpeed(pid, settings.playbackSpeed);
+  }
+
+  // ---------------- 控制 ----------------
+
+  Future<void> togglePause() async {
+    player.log('tap -> togglePause (paused=$_paused)');
+    if (_error != null) {
+      await retry();
+      return;
+    }
+    final playerId = _currentPlayerId;
+    _pausedBySystem = false;
+    _paused = !_paused;
+    notifyListeners();
+    if (playerId == null) return;
+    if (_paused) {
+      await player.pause(playerId);
+    } else {
+      await player.play(playerId);
+    }
+  }
+
+  /// 退到后台：暂停并显示“已暂停”HUD；回前台时自动继续。
+  Future<void> pauseBySystem() async {
+    if (_paused) return;
+    _paused = true;
+    _pausedBySystem = true;
+    notifyListeners();
+    final playerId = _currentPlayerId;
+    if (playerId != null) await player.pause(playerId);
+  }
+
+  Future<void> resumeFromSystem() async {
+    if (!_pausedBySystem) return;
+    _pausedBySystem = false;
+    _paused = false;
+    notifyListeners();
+    final playerId = _currentPlayerId;
+    if (playerId != null) await player.play(playerId);
+  }
+
+  Future<void> retry() async {
+    if (!_hasFeed) {
+      await reloadFeed();
+      return;
+    }
+    _error = null;
+    _paused = false;
+    _buffering = true;
+    notifyListeners();
+    final handle = _players[_index];
+    if (handle != null) handle.preparedUrl = null;
+    await _syncWindow(playCurrent: true);
+  }
+
+  /// 拖动进度条（暂停中）：把目标时间下发给当前播放器，画面实时跟到该帧。
+  Future<void> seekTo(Duration position) async {
+    final playerId = _currentPlayerId;
+    if (playerId == null) return;
+    var ms = position.inMilliseconds;
+    if (ms < 0) ms = 0;
+    final total = _duration.inMilliseconds;
+    if (total > 0 && ms > total) ms = total;
+    _position = Duration(milliseconds: ms);
+    notifyListeners();
+    await player.seekTo(playerId, _position);
+  }
+
+  Future<void> setScaleMode(VideoScaleMode mode) async {
+    await settings.setScaleMode(mode);
+    notifyListeners();
+  }
+
+  Future<void> setLoop(bool value) async {
+    _looping = value;
+    notifyListeners();
+    await settings.setLoop(value);
+    for (final h in _players.values) {
+      await player.setLoop(h.playerId, value);
+    }
+  }
+
+  /// 全局清晰度切换：当前页按新档位重载并保持进度，其它页成为当前页时按新档位重载。
+  Future<void> setQuality(VideoQuality quality) async {
+    if (quality == settings.quality) return;
+    await settings.setQuality(quality);
+    final savedPosition = _position;
+    final wasPaused = _paused;
+    notifyListeners();
+    final handle = _players[_index];
+    if (handle == null) return;
+    final item = current;
+    final url = _urlForItem(item);
+    handle.preparedUrl = url;
+    _error = null;
+    _buffering = true;
+    notifyListeners();
+    await player.prepare(
+      handle.playerId,
+      url,
+      autoPlay: !wasPaused,
+      videoWidth: item.width,
+      videoHeight: item.height,
+    );
+    if (savedPosition > Duration.zero) {
+      await player.seekTo(handle.playerId, savedPosition);
+    }
+  }
+
+  Future<void> setAutoMaxQuality(bool value) async {
+    await settings.setAutoMaxQuality(value);
+    notifyListeners();
+    await _reloadCurrentForQuality();
+  }
+
+  Future<void> setControlStyle(String id, ControlStyle style) async {
+    await settings.setControlStyle(id, style);
+    notifyListeners();
+  }
+
+  Future<void> setSwitchSpeedMs(int ms) async {
+    await settings.setPageSwitchMs(ms);
+    notifyListeners();
+  }
+
+  Future<void> setCommentPushVideoUp(bool value) async {
+    await settings.setCommentPushVideoUp(value);
+    notifyListeners();
+  }
+
+  Future<void> setDanmakuEnabled(bool value) async {
+    await settings.setDanmakuEnabled(value);
+    notifyListeners();
+  }
+
+  Future<void> setDanmakuSize(int value) async {
+    await settings.setDanmakuSize(value);
+    notifyListeners();
+  }
+
+  Future<void> setDanmakuRows(int value) async {
+    await settings.setDanmakuRows(value);
+    notifyListeners();
+  }
+
+  Future<void> setDanmakuOpacity(double value) async {
+    await settings.setDanmakuOpacity(value);
+    notifyListeners();
+  }
+
+  /// 拉当前视频的弹幕（带缓存），拿到后通知刷新。
+  Future<void> _ensureDanmaku(FeedItem item) async {
+    if (_danmaku.containsKey(item.id) || _danmakuLoading.contains(item.id)) return;
+    _danmakuLoading.add(item.id);
+    var list = await DouyinApi.fetchDanmaku(
+      item.id,
+      durationMs: _duration.inMilliseconds,
+    );
+    if (list.isEmpty) {
+      // 抖音弹幕接口对很多视频返回空，就用这条视频的真实评论当弹幕（分散到时间轴上）。
+      try {
+        final page = await DouyinApi.fetchComments(item.id, cursor: 0, count: 20);
+        list = <DanmakuItem>[];
+        for (var i = 0; i < page.comments.length; i++) {
+          final text = page.comments[i].text.replaceAll('\n', ' ').trim();
+          if (text.isEmpty) continue;
+          list.add(DanmakuItem(
+            text: text.length > 40 ? text.substring(0, 40) : text,
+            timeMs: 1500 + i * 2200,
+          ));
+        }
+      } catch (_) {
+        // 评论也拿不到就留空。
+      }
+    }
+    _danmakuLoading.remove(item.id);
+    _danmaku[item.id] = list;
+    player.log('danmaku loaded ${item.id} count=${list.length}');
+    if (hasFeed && _items.isNotEmpty && current.id == item.id) {
+      notifyListeners();
+    }
+  }
+
+  /// 当前视频播完（未开循环）：自动切到下一条。
+  void _onVideoEnded() {
+    if (_index + 1 < _items.length) {
+      requestJump(_index + 1, animate: true);
+    } else {
+      unawaited(_loadMore());
+    }
+  }
+
+  // ---------------- 事件 ----------------
+
+  void _onEvent(Map<String, Object?> event) {
+    final playerId = (event['playerId'] as num?)?.toInt();
+    if (playerId == null || playerId < 0) return;
+    _PlayerHandle? handle;
+    for (final h in _players.values) {
+      if (h.playerId == playerId) {
+        handle = h;
+        break;
+      }
+    }
+    switch (event['type']) {
+      case 'status':
+        if (handle != null) {
+          final vw = (event['videoWidth'] as num?)?.toInt() ?? 0;
+          final vh = (event['videoHeight'] as num?)?.toInt() ?? 0;
+          if (vw > 0 && vh > 0 && (handle.videoWidth != vw || handle.videoHeight != vh)) {
+            handle.videoWidth = vw;
+            handle.videoHeight = vh;
+            player.log('videoSize player=$playerId ${vw}x$vh');
+            notifyListeners();
+          }
+        }
+        if (playerId != _currentPlayerId) return;
+        _buffering = event['buffering'] == true;
+        _duration =
+            Duration(milliseconds: (event['durationMs'] as num?)?.toInt() ?? 0);
+        final pos = event['positionMs'] as num?;
+        if (pos != null) _position = Duration(milliseconds: pos.toInt());
+        // 关闭循环播放时：播完自动切下一条。
+        if (event['state'] == 'ended' && !_looping && !_endingHandled) {
+          _endingHandled = true;
+          _onVideoEnded();
+        }
+        notifyListeners();
+      case 'position':
+        if (playerId != _currentPlayerId) return;
+        final pos = event['positionMs'] as num?;
+        final dur = event['durationMs'] as num?;
+        if (pos != null) _position = Duration(milliseconds: pos.toInt());
+        if (dur != null) _duration = Duration(milliseconds: dur.toInt());
+        notifyListeners();
+      case 'error':
+        if (handle != null) handle.preparedUrl = null;
+        if (playerId != _currentPlayerId) return;
+        _error = event['message'] as String? ?? '播放失败';
+        _paused = true;
+        _buffering = false;
+        notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    _autoQualityTimer?.cancel();
+    _disposeAllPlayers();
+    _subscription?.cancel();
+    super.dispose();
+  }
+}
