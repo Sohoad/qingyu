@@ -29,8 +29,16 @@ import kotlin.math.min
 @OptIn(UnstableApi::class)
 class MiniPlayer(
     private val context: Context,
-    private val onExpand: (Int, Long) -> Unit,
+    var onExpand: (Int, Long) -> Unit,
 ) {
+    companion object {
+        /** 进程级唯一的小窗实例：FlutterEngine 被系统回收/重附着时小窗继续存在。 */
+        @Volatile
+        var active: MiniPlayer? = null
+    }
+
+    val currentIndex: Int get() = player?.currentMediaItemIndex ?: 0
+    val currentPositionMs: Long get() = player?.currentPosition ?: 0L
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var root: FrameLayout? = null
     private var player: ExoPlayer? = null
@@ -171,6 +179,7 @@ class MiniPlayer(
         root = container
         try {
             windowManager.addView(container, lp)
+            active = this
             Log.i("qingyuPlayer", "mini shown ${w}x${h} items=${items.size} start=$start pos=$positionMs autoPlay=$autoPlay loop=$loop")
         } catch (t: Throwable) {
             Log.w("qingyuPlayer", "mini addView failed: ${t.message}")
@@ -189,10 +198,12 @@ class MiniPlayer(
         }
         val v = root
         root = null
+        if (active === this) active = null
         try {
             if (v != null) windowManager.removeView(v)
         } catch (_: Throwable) {
         }
-        Log.i("qingyuPlayer", "mini hidden")
+        val caller = Throwable().stackTrace.take(4).joinToString(" <-") { it.className.substringAfterLast('.') + "." + it.methodName }
+        Log.i("qingyuPlayer", "mini hidden from $caller")
     }
 }

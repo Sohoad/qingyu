@@ -21,10 +21,45 @@ class DouyinClient(context: Context) {
     private val executor = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
 
+    // 推荐流去重/偏好：记住最近下发过的 aweme_id（filterGids / videoPrefer.halfMin,min / view_count）。
+    private val recentShown = ArrayDeque<String>()
+
     private val userAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
 
     private fun log(msg: String) = Log.i(TAG, msg)
+
+    /// 记住推荐流已下发的 aweme_id，供后续请求过滤重复和回传观看偏好。
+    @Synchronized
+    private fun rememberShown(body: String) {
+        try {
+            val root = JSONObject(body)
+            val awemes = ArrayList<JSONObject>()
+            val list = root.optJSONArray("aweme_list")
+            if (list != null) {
+                for (i in 0 until list.length()) list.optJSONObject(i)?.let { awemes.add(it) }
+            }
+            if (awemes.isEmpty()) {
+                val data = root.optJSONArray("data")
+                if (data != null) {
+                    for (i in 0 until data.length()) {
+                        val o = data.optJSONObject(i) ?: continue
+                        val aw = o.optJSONObject("aweme") ?: o.optJSONObject("aweme_info") ?: continue
+                        awemes.add(aw)
+                    }
+                }
+            }
+            for (aw in awemes) {
+                val id = aw.optString("aweme_id")
+                if (id.isNotEmpty() && !recentShown.contains(id)) recentShown.addLast(id)
+            }
+            while (recentShown.size > 40) recentShown.removeFirst()
+        } catch (_: Throwable) {
+        }
+    }
+
+    @Synchronized
+    private fun shownSnapshot(): List<String> = recentShown.toList()
 
     var cookie: String
         get() = prefs.getString("cookie_string", "") ?: ""
@@ -200,56 +235,246 @@ class DouyinClient(context: Context) {
             m["sid_tt"].isNullOrBlank())
     }
 
-    // ---------- 推荐流 /aweme/v1/web/tab/feed/ ----------
-    private fun buildFeedParams(count: Int, refreshIndex: Int): LinkedHashMap<String, String> {
+    // ---------- 推荐流 /aweme/v1/web/tab/feed/（按 myDV 的 z0 参数逐个对齐） ----------
+    private fun buildFeedParams(
+        count: Int,
+        refreshIndex: Int,
+        filterGids: String = "",
+        watchIds: List<String> = emptyList(),
+        likeIds: List<String> = emptyList(),
+        pullType: Int = 0,
+        viewCount: Int = 0,
+    ): LinkedHashMap<String, String> {
         val params = commonParams()
-        params["filterGids"] = ""
+        params["filterGids"] = filterGids
         params["tag_id"] = ""
         params["share_aweme_id"] = ""
         params["live_insert_type"] = ""
         params["count"] = count.toString()
         params["refresh_index"] = refreshIndex.toString()
         params["video_type_select"] = "1"
-        params["aweme_pc_rec_raw_data"] = if (refreshIndex <= 1) {
+        // myDV：首次 refresh_index=1 用基础串；之后把最近看过的 aweme_id 放进 videoPrefer.halfMin/min。
+        val watched = watchIds.take(10).joinToString(",")
+        val liked = likeIds.take(10).joinToString(",")
+        // 已看完的都放 fsn；观看过的放 halfMin/min（真实偏好信号，用于账号个性化推荐）。
+        val prefer = "{\"videoPrefer\":{\"fsn\":[\"$watched\"],\"like\":[\"$liked\"],\"halfMin\":[\"$watched\"],\"min\":[\"$watched\"]},\"seo_info\":\"\",\"is_client\":false,\"ff_danmaku_status\":1,\"danmaku_switch_status\":1,\"is_dash_user\":1,\"is_auto_play\":0,\"is_full_screen\":0,\"is_full_webscreen\":0,\"is_mute\":0,\"is_speed\":1,\"is_visible\":1,\"related_recommend\":1,\"is_xigua_user\":0}"
+        params["aweme_pc_rec_raw_data"] = if (refreshIndex <= 1 && watchIds.isEmpty()) {
             "{\"is_client\":false,\"ff_danmaku_status\":1,\"danmaku_switch_status\":0,\"is_dash_user\":1,\"related_recommend\":1,\"is_xigua_user\":0}"
         } else {
-            "{\"videoPrefer\":{\"fsn\":[],\"like\":[],\"halfMin\":[],\"min\":[]},\"seo_info\":\"\",\"is_client\":false,\"ff_danmaku_status\":1,\"danmaku_switch_status\":1,\"is_dash_user\":1,\"is_auto_play\":0,\"is_full_screen\":0,\"is_full_webscreen\":0,\"is_mute\":0,\"is_speed\":1,\"is_visible\":1,\"related_recommend\":1,\"is_xigua_user\":0}"
+            prefer
         }
-        params["pull_type"] = "0"
+        params["pull_type"] = pullType.toString()
         params["min_window"] = "0"
         params["free_right"] = "0"
-        params["view_count"] = "0"
+        params["view_count"] = viewCount.toString()
         params["plug_block"] = "0"
         params["ug_source"] = ""
         params["creative_id"] = ""
+        params["pc_libra_divert"] = "Windows"
+        params["support_h265"] = "1"
+        params["support_dash"] = "1"
         params["webcast_sdk_version"] = "170400"
         params["webcast_version_code"] = "170400"
         params["cpu_core_num"] = "24"
         params["device_memory"] = "8"
-        val msToken = cookieMap()["msToken"]
+        // myDV：cookie 里带 webid（纯数字）时补 globalwid/webid。
+        val cm = cookieMap()
+        val webid = cm["webid"]?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+        if (!webid.isNullOrBlank()) {
+            params["globalwid"] = webid
+            params["webid"] = webid
+        }
+        val msToken = cm["msToken"]
         if (!msToken.isNullOrBlank()) params["msToken"] = msToken
         return params
     }
 
+    private var mobileProbed = false
+
+    /// 诊断：用手机 UA / 竖屏尺寸请求一次推荐流，看服务端是否下发竖屏推荐（日志 mfeed stats）。
+    private fun probeMobileOnce() {
+        if (mobileProbed) return
+        mobileProbed = true
+        val mobileUa = "Mozilla/5.0 (Linux; Android 14; 23116PN5BC Build/UKQ1.230804.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.6723.103 Mobile Safari/537.36"
+        val p = buildFeedParams(count = 20, refreshIndex = 1)
+        p["screen_width"] = "1080"
+        p["screen_height"] = "1920"
+        p["browser_name"] = "Chrome"
+        p["browser_version"] = "130.0.6723.103"
+        p["engine_version"] = "130.0.6723.103"
+        p["browser_platform"] = "Linux armv8l"
+        p["os_name"] = "Android"
+        p["os_version"] = "14"
+        p["platform"] = "Android"
+        val query = encode(p)
+        signer.sign(query, "", "/aweme/v1/web/tab/feed/", mobileUa) { bogus ->
+            if (bogus.isBlank()) {
+                log("mfeed sign blank")
+                return@sign
+            }
+            executor.execute {
+                try {
+                    val url = "https://www.douyin.com/aweme/v1/web/tab/feed/?" + query +
+                        "&a_bogus=" + URLEncoder.encode(bogus, "UTF-8")
+                    val conn = openGet(url, "https://www.douyin.com/")
+                    conn.setRequestProperty("user-agent", mobileUa)
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
+                    conn.disconnect()
+                    log("mfeed http=$code bodyLen=${body.length} head=${body.take(80)}")
+                    if (code in 200..299 && body.isNotBlank()) logFeedStats("mfeed", body)
+                } catch (t: Throwable) {
+                    log("mfeed failed: ${t.message}")
+                }
+            }
+        }
+    }
+
+    private var selfProbed = false
+
+    /// 诊断：用当前 cookie 调 /aweme/v1/web/user/profile/self/，确认登录态是否真的有效。
+    private fun probeSelfOnce() {
+        if (selfProbed) return
+        selfProbed = true
+        val p = commonParams()
+        signedRequest(
+            "/aweme/v1/web/user/profile/self/",
+            "https://www.douyin.com/",
+            p,
+            "self",
+        ) { r ->
+            r.getOrNull()?.let { body ->
+                val b = try { JSONObject(body) } catch (_: Throwable) { null }
+                val u = b?.optJSONObject("user")
+                log("self code=${b?.optInt("status_code")} nick=${u?.optString("nickname")?.take(24)} uid=${u?.optString("uid")?.take(20)} hasUser=${u != null}")
+            }
+        }
+    }
+    private var tabProbed = false
+
+    /// 诊断：UIFID 已就绪后，再试一次 tab/feed（账号推荐），看内容和之前是否不同。
+    private fun probeTabOnce() {
+        if (tabProbed) return
+        tabProbed = true
+        if (!(cookieMap().containsKey("UIFID") || cookieMap().containsKey("UIFID_TEMP"))) return
+        val p = buildFeedParams(count = 20, refreshIndex = 1)
+        signedRequest("/aweme/v1/web/tab/feed/", "https://www.douyin.com/?recommend=1", p, "recfeed") { r ->
+            r.getOrNull()?.let { logFeedStats("recfeed", it) }
+        }
+    }
+    private var favProbed = false
+
+    /// 诊断：拉当前账号的收藏（喜欢）列表，再拿第一条做种子拉 related，看账号兴趣和相似推荐。
+    private fun probeFavoriteOnce() {
+        if (favProbed) return
+        favProbed = true
+        val p = commonParams()
+        signedRequest("/aweme/v1/web/user/profile/self/", "https://www.douyin.com/", p, "self") { r ->
+            val u = try { JSONObject(r.getOrNull() ?: "{}").optJSONObject("user") } catch (_: Throwable) { null }
+            val sec = u?.optString("sec_uid") ?: ""
+            log("self secLen=${sec.length} sec=${sec.take(24)}")
+            if (sec.isEmpty()) return@signedRequest
+            val fp = commonParams()
+            fp["sec_user_id"] = sec
+            fp["count"] = "20"
+            fp["max_cursor"] = "0"
+            fp["min_cursor"] = "0"
+            fp["whale_cut_token"] = ""
+            fp["cut_version"] = "1"
+            fp["publish_video_strategy_type"] = "2"
+            signedRequest("/aweme/v1/web/aweme/favorite/", "https://www.douyin.com/", fp, "fav") { fr ->
+                val fb = fr.getOrNull() ?: return@signedRequest
+                logFeedStats("fav", fb)
+                val list = try { JSONObject(fb).optJSONArray("aweme_list") } catch (_: Throwable) { null }
+                var seed = ""
+                if (list != null) {
+                    for (i in 0 until list.length()) {
+                        val o = list.optJSONObject(i) ?: continue
+                        val id = o.optString("aweme_id")
+                        if (id.isNotEmpty()) { seed = id; break }
+                    }
+                }
+                log("fav seed=$seed")
+                if (seed.isNotEmpty()) {
+                    val rp = commonParams()
+                    rp["aweme_id"] = seed
+                    rp["count"] = "20"
+                    rp["filterGids"] = ""
+                    rp["awemePcRecRawData"] = "{\"is_client\":true}"
+                    rp["sub_channel_id"] = "3"
+                    rp["Seo-Flag"] = "0"
+                    rp["refresh_index"] = "1"
+                    signedRequest("/aweme/v1/web/aweme/related/", "https://www.douyin.com/?recommend=1", rp, "related") { rr ->
+                        rr.getOrNull()?.let { rb -> logFeedStats("related", rb) }
+                    }
+                }
+            }
+        }
+    }
+    private var beautyProbed = false
+
+    /// 诊断：用当前账号 Cookie 搜一次「美女」，看结果条数/竖屏占比（日志 sfeed stats）。
+    private fun probeBeautyOnce() {
+        if (beautyProbed) return
+        beautyProbed = true
+        // 参数对齐 myDV 的 g()（/aweme/v1/web/search/item/ 视频搜索）
+        val p = commonParams()
+        p["search_channel"] = "aweme_video_web"
+        p["enable_history"] = "1"
+        p["keyword"] = "美女"
+        p["search_source"] = "normal_search"
+        p["query_correct_type"] = "1"
+        p["is_filter_search"] = "0"
+        p["from_group_id"] = ""
+        p["disable_rs"] = "0"
+        p["offset"] = "0"
+        p["count"] = "20"
+        p["need_filter_settings"] = "1"
+        p["list_type"] = "single"
+        p["pc_search_top_1_params"] = "{\"enable_ai_search_top_1\":1}"
+        signedRequest(
+            "/aweme/v1/web/search/item/",
+            "https://www.douyin.com/search/美女?type=video",
+            p,
+            "sfeed",
+        ) { r ->
+            if (r.isSuccess) r.getOrNull()?.let { logFeedStats("sfeed", it) }
+        }
+    }
     /**
-     * 推荐流：优先走 /aweme/v1/web/follow/feed/（返回里竖屏和横屏都有，实测约一半竖屏）；
-     * 它没数据时再退回桌面网页的 /aweme/v1/web/tab/feed/（只有横屏）。
+     * 推荐流：/aweme/v1/web/tab/feed/（参数对齐 myDV 的 z0），按当前登录账号下发；
+     * 带上最近观看/点赞过的 aweme_id 作为 videoPrefer 偏好信号。
      */
-    fun fetchFeed(count: Int, refreshIndex: Int, cursor: String, callback: (Result<String>) -> Unit) {
+    fun fetchFeed(
+        count: Int,
+        refreshIndex: Int,
+        cursor: String,
+        watchIds: List<String> = emptyList(),
+        likeIds: List<String> = emptyList(),
+        callback: (Result<String>) -> Unit,
+    ) {
         executor.execute {
             try {
                 bootstrapCookiesIfNeeded()
-                // 主推荐流：/aweme/v1/web/follow/feed/（竖屏为主；tab/feed 实测登录前后都基本是横屏，只作兜底）；
-                // 首次/重装时由 Dart 侧随机跳过前几页 + 起始 refresh_index 随机，避免每次同一批。
+                // 账号内容流：主源 /aweme/v1/web/follow/feed/（登录态下竖屏+图集占比高）；
+                // tab/feed 桌面推荐实测每页只回 2~6 条、几乎全横屏且无图集，仅作兜底。
+                val ff = refreshIndex.coerceAtLeast(1)
+                // 参数对齐 myDV：带 cursor/level/pull_type/aweme_ids/room_ids/pc_client_type，
+                // 不带 refresh_index / update_version_code（带了会导致 cursor 不前进、反复返回同一页）。
                 val params = commonParams()
-                params["count"] = count.toString()
+                params.remove("update_version_code")
                 params["cursor"] = cursor.ifBlank { "0" }
-                params["refresh_index"] = refreshIndex.coerceAtLeast(1).toString()
-                params["pull_type"] = "0"
+                params["refresh_index"] = ff.toString()
                 params["level"] = "0"
+                params["count"] = count.toString()
+                params["pull_type"] = "0"
                 params["aweme_ids"] = ""
                 params["room_ids"] = ""
                 params["pc_client_type"] = "3"
+                params["support_h265"] = "0"
+                params["webcast_sdk_version"] = "170400"
+                params["webcast_version_code"] = "170400"
                 signedRequest(
                     "/aweme/v1/web/follow/feed/",
                     "https://www.douyin.com/follow",
@@ -265,11 +490,22 @@ class DouyinClient(context: Context) {
                         } catch (_: Throwable) {
                             hasData = 0
                         }
+                        if (hasData > 0) rememberShown(body)
                     }
                     if (hasData > 0) {
                         callback(res)
                     } else {
-                        val fb = buildFeedParams(count, refreshIndex)
+                        // 兜底：桌面网页推荐 /aweme/v1/web/tab/feed/（参数对齐 myDV 的 z0，含近期观看偏好）。
+                        val shown = shownSnapshot()
+                        val fb = buildFeedParams(
+                            count = count,
+                            refreshIndex = ff,
+                            filterGids = shown.takeLast(20).joinToString(","),
+                            watchIds = watchIds,
+                            likeIds = likeIds,
+                            pullType = if (ff > 1) 1 else 0,
+                            viewCount = shown.size,
+                        )
                         signedRequest(
                             "/aweme/v1/web/tab/feed/",
                             "https://www.douyin.com/?recommend=1",
@@ -277,8 +513,8 @@ class DouyinClient(context: Context) {
                             "feed",
                         ) { r2 ->
                             if (r2.isSuccess) r2.getOrNull()?.let {
-                                logFirstVideoUrls(it)
                                 logFeedStats("feed", it)
+                                rememberShown(it)
                             }
                             callback(r2)
                         }
@@ -473,7 +709,8 @@ class DouyinClient(context: Context) {
                 }
             }
             log("$tag adscan rawAd=$rawAd isAds=$isAds adSource=$adSource promotions=$promotions commerce=$commerce types=$types")
-            log("$tag likes=$likes ids=$ids")
+            val descs = awemes.take(4).map { it.optString("desc").take(18) }
+            log("$tag likes=$likes ids=$ids descs=$descs")
             if (adSamples.isNotEmpty()) log("$tag adsamples $adSamples")
         } catch (t: Throwable) {
             log("$tag stats failed: ${t.message}")

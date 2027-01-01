@@ -79,11 +79,15 @@ class DouyinApi {
     int count = 18,
     int refreshIndex = 1,
     String cursor = '0',
+    List<String> watchIds = const <String>[],
+    List<String> likeIds = const <String>[],
   }) async {
     final raw = await _channel.invokeMethod<String>('fetchFeed', {
       'count': count,
       'refreshIndex': refreshIndex,
       'cursor': cursor,
+      'watchIds': watchIds,
+      'likeIds': likeIds,
     });
     return parseFeedPage(raw ?? '');
   }

@@ -41,6 +41,12 @@ class NativeVideoPlugin :
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         instance = this
         appContext = binding.applicationContext
+        // 引擎被回收后重附着：接管仍在显示的小窗（重新绑定回调）。
+        val sharedMini = MiniPlayer.active
+        if (sharedMini != null) {
+            miniPlayer = sharedMini
+            bindMiniExpand(sharedMini)
+        }
         textureRegistry = binding.textureRegistry
         bandwidthMeter = DefaultBandwidthMeter.Builder(binding.applicationContext).build()
         methodChannel = MethodChannel(binding.binaryMessenger, CHANNEL_METHODS).also {
@@ -54,10 +60,8 @@ class NativeVideoPlugin :
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         methodChannel?.setMethodCallHandler(null)
         eventChannel?.setStreamHandler(null)
-        try {
-            miniPlayer?.hide()
-        } catch (_: Throwable) {
-        }
+        // 注意：这里不隐藏悬浮小窗——Activity 被系统回收时引擎会 detach，小窗要留在桌面继续播放
+        // （进程级 MiniPlayer.active 持有它，重新附着时接管）。
         miniPlayer = null
         if (instance === this) instance = null
         players.values.toList().forEach { it.dispose() }
@@ -80,6 +84,19 @@ class NativeVideoPlugin :
             ctx.startActivity(launch)
         } catch (t: Throwable) {
             Log.w("qingyuPlayer", "bringAppToFront failed: ${t.message}")
+        }
+    }
+
+    /// 给已存在的小窗重新绑定「展开回 App」回调（引擎重建后 methodChannel 变了）。
+    private fun bindMiniExpand(mp: MiniPlayer) {
+        val ctx = appContext
+        mp.onExpand = { idx, position ->
+            mp.hide()
+            if (ctx != null) bringAppToFront(ctx)
+            methodChannel?.invokeMethod(
+                "miniAction",
+                mapOf("action" to "expand", "index" to idx, "positionMs" to position),
+            )
         }
     }
 
@@ -180,10 +197,15 @@ class NativeVideoPlugin :
                 return
             }
             "isMiniPlayerShown" -> {
-                result.success(miniPlayer?.isShowing ?: false)
+                result.success((miniPlayer ?: MiniPlayer.active)?.isShowing ?: false)
+                return
+            }
+            "consumeMiniExpand" -> {
+                result.success(consumeMiniExpand())
                 return
             }
             "hideMiniPlayer" -> {
+                Log.i("qingyuPlayer", "hideMiniPlayer called from Dart")
                 try {
                     miniPlayer?.hide()
                 } catch (_: Throwable) {
@@ -213,18 +235,24 @@ class NativeVideoPlugin :
                 }
                 try {
                     if (miniPlayer == null) {
-                        miniPlayer = MiniPlayer(
-                            ctx,
-                            onExpand = { idx, position ->
-                                miniPlayer?.hide()
-                                bringAppToFront(ctx)
-                                methodChannel?.invokeMethod(
-                                    "miniAction",
-                                    mapOf("action" to "expand", "index" to idx, "positionMs" to position),
-                                )
-                            },
-                        )
+                        val existing = MiniPlayer.active
+                        if (existing != null) {
+                            miniPlayer = existing
+                        } else {
+                            miniPlayer = MiniPlayer(
+                                ctx,
+                                onExpand = { idx, position ->
+                                    miniPlayer?.hide()
+                                    bringAppToFront(ctx)
+                                    methodChannel?.invokeMethod(
+                                        "miniAction",
+                                        mapOf("action" to "expand", "index" to idx, "positionMs" to position),
+                                    )
+                                },
+                            )
+                        }
                     }
+                    miniPlayer?.let { bindMiniExpand(it) }
                     miniPlayer?.show(items, startIndex, pos, autoPlay, loop, aspect)
                     result.success(miniPlayer?.isShowing ?: false)
                 } catch (t: Throwable) {
@@ -300,6 +328,35 @@ class NativeVideoPlugin :
 
         @Volatile
         var instance: NativeVideoPlugin? = null
+
+        /** 回到 App 时调用：收起悬浮小窗，记下小窗当时播到哪一条/哪个位置，交给 Flutter 对齐。 */
+        @Volatile
+        private var pendingMiniExpand: Map<String, Any?>? = null
+
+        @JvmStatic
+        fun onAppForeground() {
+            try {
+                val shared = MiniPlayer.active ?: instance?.miniPlayer ?: return
+                if (!shared.isShowing) return
+                val idx = shared.currentIndex
+                val pos = shared.currentPositionMs
+                shared.hide()
+                pendingMiniExpand = mapOf("index" to idx, "positionMs" to pos)
+                Log.i("qingyuPlayer", "foreground: mini collapsed idx=$idx pos=$pos")
+                instance?.methodChannel?.invokeMethod(
+                    "miniAction",
+                    mapOf("action" to "expand", "index" to idx, "positionMs" to pos),
+                )
+            } catch (_: Throwable) {
+            }
+        }
+
+        @JvmStatic
+        fun consumeMiniExpand(): Map<String, Any?>? {
+            val v = pendingMiniExpand
+            pendingMiniExpand = null
+            return v
+        }
 
         /** Activity onStop 时调用：应用内所有播放器立刻暂停。 */
         @JvmStatic

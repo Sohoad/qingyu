@@ -148,6 +148,15 @@ class NativeVideoPlayer {
     }
   }
 
+  /// 取走「小窗被收起时正在播哪一条/什么进度」（回 App 后对齐用），没有返回 null。
+  Future<Map<String, Object?>?> consumeMiniExpand() async {
+    try {
+      return await _methods.invokeMapMethod<String, Object?>('consumeMiniExpand');
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 打开系统悬浮窗权限设置页。
   Future<void> requestOverlayPermission() async {
     try {

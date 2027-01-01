@@ -36,12 +36,15 @@ class FeedPage extends StatefulWidget {
 
 class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
   late final PageController _pageController;
-  bool _everResumed = false;
   bool? _lastLandscape;
   int _lastJumpToken = 0;
   bool _panelOpen = false;
   bool _bgHandled = false;
   bool _miniActive = false;
+  /// 进后台时当前视频在列表里的索引（小窗播放列表从它开始，回来时对齐）；
+  /// 小窗收起的视频索引/进度（引擎被系统回收后从原生取回，等 feed 加载好再跳）。
+  int? _miniBaseIndex;
+  List<int>? _pendingMiniExpand;
 
   FeedController get _controller => widget.controller;
 
@@ -53,13 +56,15 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
     _controller.addListener(_onControllerChanged);
     NativeVideoPlayer.instance.onMiniAction = (action, args) {
       if (!mounted) return;
+      _controller.player.log('miniAction $action args=$args');
       if (action == 'expand') {
         _miniActive = false;
+        // 已经通过 miniAction 对齐过，清掉原生挂起记录，避免恢复时重复跳。
+        unawaited(NativeVideoPlayer.instance.consumeMiniExpand());
         // 小窗里可能已经自动切到下一条，回到 App 时对齐到小窗当前视频。
         final idx = (args['index'] as num?)?.toInt() ?? 0;
-        if (idx > 0 && _controller.hasFeed) {
-          _controller.requestJump(_controller.index + idx, animate: false);
-        }
+        final pos = (args['positionMs'] as num?)?.toInt() ?? 0;
+        _jumpFromMini(idx, pos);
       } else if (action == 'closed') {
         _miniActive = false;
         _controller.clearSystemPauseFlag();
@@ -69,6 +74,7 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
       _controller.init();
       _syncSystemUi();
       _maybeShowDisclaimer();
+      unawaited(_applyPendingMiniExpand());
     });
   }
 
@@ -94,9 +100,38 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
 
   String _lastTab = '';
 
+  /// 小窗收起后回到 App：对齐到小窗当时播的那一条并恢复进度。
+  void _jumpFromMini(int idx, int pos) {
+    if (!_controller.hasFeed || _controller.items.isEmpty) {
+      _pendingMiniExpand = <int>[idx, pos];
+      return;
+    }
+    final base = _miniBaseIndex ?? _controller.index;
+    final target = (base + idx).clamp(0, _controller.items.length - 1);
+    _controller.requestJump(target, animate: false);
+    if (pos > 1000) {
+      Future<void>.delayed(const Duration(milliseconds: 900), () {
+        if (mounted) _controller.seekTo(Duration(milliseconds: pos));
+      });
+    }
+  }
+
+  Future<void> _applyPendingMiniExpand() async {
+    final info = await NativeVideoPlayer.instance.consumeMiniExpand();
+    if (info == null || !mounted) return;
+    final idx = (info['index'] as num?)?.toInt() ?? 0;
+    final pos = (info['positionMs'] as num?)?.toInt() ?? 0;
+    _jumpFromMini(idx, pos);
+  }
+
   void _onControllerChanged() {
     if (!mounted) return;
     _syncSystemUi();
+    if (_pendingMiniExpand != null && _controller.hasFeed) {
+      final p = _pendingMiniExpand!;
+      _pendingMiniExpand = null;
+      _jumpFromMini(p[0], p[1]);
+    }
     // 顶栏切换「推荐/精选」后回到第一页。
     final tab = _controller.settings.feedTab;
     if (_lastTab.isEmpty) {
@@ -164,16 +199,19 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
       case AppLifecycleState.resumed:
-        _everResumed = true;
         _bgHandled = false;
+        _controller.player.log('lifecycle resumed miniActive=$_miniActive');
         if (_miniActive) {
           _miniActive = false;
           unawaited(NativeVideoPlayer.instance.hideMiniPlayer());
         }
         _controller.resumeFromSystem();
+        unawaited(_applyPendingMiniExpand());
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
-        if (_everResumed && !_bgHandled) {
+        _controller.player.log('lifecycle $state bgHandled=$_bgHandled miniActive=$_miniActive');
+        // 不依赖曾经收到过 resumed（观察者注册晚时可能收不到初始 resumed），一律按切后台处理。
+        if (!_bgHandled) {
           final wasPlaying =
               !_controller.paused && _controller.error == null && _controller.hasFeed;
           unawaited(_enterBackground(wasPlaying));
@@ -189,11 +227,18 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
   Future<void> _enterBackground(bool wasPlaying) async {
     if (_bgHandled) return;
     _bgHandled = true;
+    final log = _controller.player.log;
+    log('bg enter wasPlaying=$wasPlaying miniEnabled=${_controller.settings.miniPlayerEnabled}');
     _controller.pauseBySystem();
     final s = _controller.settings;
-    if (!s.miniPlayerEnabled || !_controller.hasFeed) return;
+    if (!s.miniPlayerEnabled || !_controller.hasFeed) {
+      log('bg mini skipped enabled=${s.miniPlayerEnabled} hasFeed=${_controller.hasFeed}');
+      return;
+    }
     final p = NativeVideoPlayer.instance;
-    if (!await p.hasOverlayPermission()) return;
+    final permitted = await p.hasOverlayPermission();
+    log('bg overlay permission=$permitted');
+    if (!permitted) return;
     // 小窗播放列表：从当前视频开始最多 8 条；loop 设置决定播完是循环当前还是自动下一条。
     final items = <Map<String, String>>[];
     for (var i = _controller.index;
@@ -204,7 +249,11 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
       if (url.isEmpty) continue;
       items.add(<String, String>{'url': url, 'title': it.author});
     }
-    if (items.isEmpty) return;
+    if (items.isEmpty) {
+      log('bg mini items empty');
+      return;
+    }
+    log('bg mini items=${items.length} pos=${_controller.position.inMilliseconds}');
     final shown = await p.showMiniPlayer(
       items: items,
       startIndex: 0,
@@ -213,7 +262,11 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
       loop: _controller.looping,
       aspect: _controller.aspectFor(_controller.index),
     );
-    if (shown) _miniActive = true;
+    log('bg mini shown=$shown');
+    if (shown) {
+      _miniActive = true;
+      _miniBaseIndex = _controller.index;
+    }
   }
 
   @override

@@ -27,6 +27,8 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
     private var activity: Activity? = null
     private var appContext: android.content.Context? = null
     private var loginDialog: Dialog? = null
+    private var uifidWeb: WebView? = null
+    private var uifidTries = 0
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -70,7 +72,9 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
                 val count = call.argument<Int>("count") ?: 18
                 val refreshIndex = call.argument<Int>("refreshIndex") ?: 1
                 val cursor = call.argument<String>("cursor") ?: "0"
-                c?.fetchFeed(count, refreshIndex, cursor) { res ->
+                val watchIds = call.argument<List<*>>("watchIds")?.mapNotNull { it?.toString() } ?: emptyList()
+                val likeIds = call.argument<List<*>>("likeIds")?.mapNotNull { it?.toString() } ?: emptyList()
+                c?.fetchFeed(count, refreshIndex, cursor, watchIds, likeIds) { res ->
                     res.fold(
                         onSuccess = { result.success(it) },
                         onFailure = { result.error("FEED_FAILED", it.message ?: "请求失败", null) },
@@ -179,6 +183,7 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
 
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
         activity = binding.activity
+        mainHandler.postDelayed({ ensureUifidCookies() }, 800)
     }
 
     override fun onDetachedFromActivityForConfigChanges() {
@@ -187,12 +192,67 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
 
     override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
         activity = binding.activity
+        mainHandler.postDelayed({ ensureUifidCookies() }, 800)
     }
 
     override fun onDetachedFromActivity() {
         activity = null
         loginDialog?.dismiss()
         loginDialog = null
+    }
+
+    /** 静默 WebView 访问抖音首页，等它种下 UIFID/ttwid/msToken 等 Cookie。
+     *  部分接口（推荐/收藏/相关推荐/搜索）缺 UIFID 会被 Argus 风控直接挡住。 */
+    private fun ensureUifidCookies() {
+        val act = activity ?: return
+        val cl = client ?: return
+        if (cl.cookie.isBlank()) return
+        if (cl.cookie.contains("UIFID=") || cl.cookie.contains("UIFID_TEMP=")) return
+        if (uifidWeb != null) return
+        act.runOnUiThread {
+            try {
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                val web = WebView(act)
+                cm.setAcceptThirdPartyCookies(web, true)
+                web.settings.javaScriptEnabled = true
+                web.settings.domStorageEnabled = true
+                web.settings.userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
+                web.alpha = 0f
+                val content = act.findViewById<ViewGroup>(android.R.id.content)
+                content?.addView(web, ViewGroup.LayoutParams(1, 1))
+                web.loadUrl("https://www.douyin.com/?recommend=1")
+                uifidWeb = web
+                uifidTries = 0
+                val poll = object : Runnable {
+                    override fun run() {
+                        uifidTries++
+                        try { cm.flush() } catch (_: Throwable) {}
+                        val c1 = cm.getCookie("https://www.douyin.com") ?: ""
+                        val merged = mergeCookies(cl.cookie, c1)
+                        val found = merged.contains("UIFID=") || merged.contains("UIFID_TEMP=")
+                        if (found || uifidTries > 16) {
+                            if (merged.isNotBlank() && merged != cl.cookie) cl.cookie = merged
+                            android.util.Log.i("qingyuDouyin", "uifid bootstrap tries=$uifidTries found=$found len=${cl.cookie.length}")
+                            cleanupUifidWeb()
+                            return
+                        }
+                        mainHandler.postDelayed(this, 700)
+                    }
+                }
+                mainHandler.postDelayed(poll, 1500)
+            } catch (t: Throwable) {
+                android.util.Log.w("qingyuDouyin", "uifid bootstrap failed: ${t.message}")
+                cleanupUifidWeb()
+            }
+        }
+    }
+
+    private fun cleanupUifidWeb() {
+        val w = uifidWeb ?: return
+        uifidWeb = null
+        try { (w.parent as? ViewGroup)?.removeView(w) } catch (_: Throwable) {}
+        try { w.destroy() } catch (_: Throwable) {}
     }
 
     /** 弹出全屏 WebView 加载抖音网页版登录（扫码 / 验证码），轮询 Cookie 直到拿到 sessionid。 */
@@ -282,6 +342,7 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
                             } catch (_: Throwable) {
                             }
                             dialog.dismiss()
+                            mainHandler.postDelayed({ ensureUifidCookies() }, 1200)
                             return
                         }
                         if (ticks % 5 == 0) {

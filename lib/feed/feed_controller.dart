@@ -31,6 +31,7 @@ class FeedController extends ChangeNotifier {
     // 先把持久化的设置读回来（循环播放等），避免重启后又变回默认。
     _looping = settings.loop;
     _watchedIds.addAll(settings.history.map((e) => e.id));
+    _recentPlayed.addAll(settings.history.take(20).map((e) => e.id));
     _subscription = player.events.listen(_onEvent);
     _autoQualityTimer =
         Timer.periodic(const Duration(seconds: 3), (_) => _autoQualityTick());
@@ -53,6 +54,8 @@ class FeedController extends ChangeNotifier {
   bool _feedLoading = true;
   bool _hasFeed = false;
   final Set<String> _likedIds = <String>{};
+  /// 最近观看过的 aweme_id（最新在前，最多 20 条）：随推荐请求回传给服务端做账号偏好。
+  final List<String> _recentPlayed = <String>[];
   final Map<int, _PlayerHandle> _players = <int, _PlayerHandle>{}; // pageIndex -> 播放器
   final Set<int> _creating = <int>{};
   int _generation = 0;
@@ -405,9 +408,25 @@ class FeedController extends ChangeNotifier {
 
   int _lastSkippedLow = 0;
 
-  /// 推荐流低质过滤：点赞过低，或文案明显带 AI 生成标记。
+  /// 美女/颜值类偏好关键词：推荐 tab 的“对推”按这些关键词加权排序。
+  static const List<String> _beautyKeywords = <String>[
+    '美女', '小姐姐', '颜值', '好看', '性感', '御姐', '甜妹', '纯欲', '女神',
+    '穿搭', '街拍', '写真', '模特', '丝袜', '美腿', '大长腿', '舞蹈', '热舞',
+    '翻跳', '韩舞', 'jk', '汉服', '旗袍', '身材', '妆容', '美妆', '仙女',
+    '甜美', '可爱', '公主', 'plmm', '高颜值', '氛围感',
+  ];
+
+  int _beautyScore(FeedItem item) {
+    final text = '\${item.caption} \${item.author} \${item.music}'.toLowerCase();
+    var score = 0;
+    for (final k in _beautyKeywords) {
+      if (text.contains(k)) score++;
+    }
+    return score;
+  }
+
+  /// 推荐流低质过滤：只剔除文案明显带 AI 生成 / 短剧标记的内容（账号流里点赞数普遍偏低，不再按点赞卡）。
   bool _isLowQualityItem(FeedItem item) {
-    if (item.likes < 800) return true;
     final d = '${item.caption} ${item.author}';
     if (d.trim().isNotEmpty &&
         RegExp(
@@ -430,21 +449,17 @@ class FeedController extends ChangeNotifier {
       final collected = <FeedItem>[];
       final seen = <String>{};
       var firstPage = <FeedItem>[];
-      // 重启后从上次刷到的游标继续拉（推荐流），找不到没看过的才回退第一页。
-      var cursor = settings.feedCursor.isEmpty ? '0' : settings.feedCursor;
+      // 每次启动/刷新都从第一页游标开始，顺序翻几页（skipPages）再取内容：
+      // 复用上次保存的旧游标会一直返回同一批视频（游标过期后服务端原地返回）。
+      var cursor = '0';
       var hasMore = true;
       var pages = 0;
       _lastSkippedLow = 0;
       // 重装/首次启动本地游标被清空时，按当前时间随机跳过前 1~3 页，
       // 避免每次重装都从第一页拉到同一批默认视频。
-      final freshStart = settings.feedCursor.isEmpty || settings.feedCursor == '0';
-      final skipPages = freshStart
-          ? 1 + (DateTime.now().millisecondsSinceEpoch ~/ 1000) % 3
-          : 0;
-      // 每次启动/重装的起始 refresh_index 也不一样（桌面推荐流按它翻新）。
-      final baseRefresh = freshStart
-          ? 1 + (DateTime.now().millisecondsSinceEpoch ~/ 1000) % 60
-          : 1;
+      final skipPages = (DateTime.now().millisecondsSinceEpoch ~/ 1000) % 5;
+      // 推荐流 /tab/feed 的 refresh_index 从 1 顺序递增（跳页靠 skipPages 消耗前面的批次）。
+      final baseRefresh = 1;
       var skipped = 0;
       // 推荐 tab 以竖屏为主（每批最多留 1 条横屏）；精选 tab 不过滤方向（沿用原列表逻辑）。
       final recommendTab = settings.feedTab != 'featured';
@@ -455,6 +470,8 @@ class FeedController extends ChangeNotifier {
           count: 20,
           refreshIndex: baseRefresh + pages,
           cursor: cursor,
+          watchIds: List<String>.from(_recentPlayed),
+          likeIds: _likedIds.take(10).toList(),
         );
         if (page.items.isEmpty) break;
         cursor = page.cursor;
@@ -468,7 +485,6 @@ class FeedController extends ChangeNotifier {
         if (firstPage.isEmpty) firstPage = page.items;
         for (final item in page.items) {
           if (!seen.add(item.id)) continue;
-          if (watched.contains(item.id)) continue;
           if (_isLowQualityItem(item)) {
             _lastSkippedLow++;
             continue;
@@ -481,7 +497,7 @@ class FeedController extends ChangeNotifier {
         }
       }
       player.log(
-          'reload tab=${settings.feedTab} pages=$pages skipped=$skipped skipPages=$skipPages collected=${collected.length} watched=${watched.length}');
+          'reload tab=${settings.feedTab} pages=$pages skipped=$skipped skipPages=$skipPages collected=${collected.length} beauty=${collected.where((e) => _beautyScore(e) > 0).length} watched=${watched.length}');
       var needBackfill = false;
       if (collected.isEmpty) {
         // 先降级显示第一页（保证有内容），后台继续翻页找没看过的。
@@ -492,8 +508,13 @@ class FeedController extends ChangeNotifier {
         throw StateError('接口返回空的视频列表（可能需要填写抖音网页版 Cookie）');
       }
       if (!needBackfill && collected.length > 1) {
-        // 竖屏优先，同方向里按点赞从高到低。
+        // 推荐 tab：美女/颜值类加权优先，其次竖屏优先，再按点赞从高到低。
         collected.sort((a, b) {
+          if (recommendTab) {
+            final ab = _beautyScore(a);
+            final bb = _beautyScore(b);
+            if (ab != bb) return bb.compareTo(ab);
+          }
           final ap = a.height >= a.width ? 1 : 0;
           final bp = b.height >= b.width ? 1 : 0;
           if (ap != bp) return bp.compareTo(ap);
@@ -529,6 +550,8 @@ class FeedController extends ChangeNotifier {
       _feedCursor = cursor;
       _feedHasMore = hasMore;
       unawaited(settings.setFeedCursor(cursor));
+      // 下次 loadMore 的 refresh_index 接着本次翻到的位置继续。
+      _refreshIndex = baseRefresh + pages - 1;
       await _applyFeed(collected);
       if (needBackfill) unawaited(_loadMore());
     } catch (e) {
@@ -541,13 +564,13 @@ class FeedController extends ChangeNotifier {
 
   /// 加载失败时的兜底：先用演示数据（方便继续测播放器）。
   void useDemoFeed() {
+    _refreshIndex = 1;
     _applyFeed(kSampleFeed);
   }
 
   Future<void> _applyFeed(List<FeedItem> list) async {
     _generation++;
     _disposeAllPlayers();
-    _refreshIndex = 1;
     _positions.clear();
     _galleryIndex = 0;
     _tempSpeed = 0;
@@ -620,6 +643,8 @@ class FeedController extends ChangeNotifier {
         count: 20,
         refreshIndex: _refreshIndex,
         cursor: _feedCursor,
+        watchIds: List<String>.from(_recentPlayed),
+        likeIds: _likedIds.take(10).toList(),
       );
       if (gen != _generation) return;
       final cursorChanged = page.cursor != _feedCursor;
@@ -630,8 +655,6 @@ class FeedController extends ChangeNotifier {
       final recommendTab = settings.feedTab != 'featured';
       for (final item in page.items) {
         if (!_seenIds.add(item.id)) continue;
-        // 已播过的（播放历史）直接过滤，除非用户手动从历史里点播。
-        if (_watchedIds.contains(item.id)) continue;
         if (_isLowQualityItem(item)) {
           _lastSkippedLow++;
           continue;
@@ -792,6 +815,7 @@ class FeedController extends ChangeNotifier {
     player.log('onPageChanged -> $index');
     if (index == _index || index < 0 || index >= _items.length) return;
     _rememberPosition();
+    _rememberPlayed(_items[_index].id);
     _tempSpeed = 0;
     final old = _players[_index];
     if (old != null) {
@@ -822,6 +846,7 @@ class FeedController extends ChangeNotifier {
       _position = saved;
       notifyListeners();
     }
+    _rememberPlayed(current.id);
     unawaited(_ensureDanmaku(current));
     _watchedIds.add(current.id);
     unawaited(settings.addHistory(current));
@@ -829,6 +854,16 @@ class FeedController extends ChangeNotifier {
     // 后面不足 6 条就继续拉实时流。
     if (_index >= _items.length - 8) {
       unawaited(_loadMore());
+    }
+  }
+
+  /// 记录最近看过的视频 id（最新在前，最多 20 条），随推荐请求作为账号偏好回传。
+  void _rememberPlayed(String id) {
+    if (id.isEmpty) return;
+    _recentPlayed.remove(id);
+    _recentPlayed.insert(0, id);
+    if (_recentPlayed.length > 20) {
+      _recentPlayed.removeRange(20, _recentPlayed.length);
     }
   }
 
