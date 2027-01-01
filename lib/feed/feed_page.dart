@@ -53,6 +53,7 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
   bool _leaveWasPlaying = false;
   String _miniSourceKey = '';
   bool _miniEnabledLast = false;
+  int _lastNoticeSeq = 0;
 
   FeedController get _controller => widget.controller;
 
@@ -204,6 +205,15 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
   void _onControllerChanged() {
     if (!mounted) return;
     _syncSystemUi();
+    if (_controller.noticeSeq != _lastNoticeSeq) {
+      _lastNoticeSeq = _controller.noticeSeq;
+      final msg = _controller.notice;
+      if (msg.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) showTopToast(context, msg);
+        });
+      }
+    }
     if (_pendingMiniExpand != null && _controller.hasFeed) {
       final p = _pendingMiniExpand!;
       _pendingMiniExpand = null;
@@ -1893,13 +1903,17 @@ class _TopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = controller.settings;
+    final active = controller.activeTab;
+    // 标签只显示当前视频列表里实际出现过的分类（以及当前选中的分类），避免出现空分类 tab。
+    final present = controller.presentCategories;
     final tabs = <List<String>>[
       const ['recommend', '推荐'],
       if (!s.isFeedTabHidden('featured')) const ['featured', '精选'],
       for (final c in VideoCategories.all)
-        if (!s.isFeedTabHidden(c.id)) [c.id, c.label],
+        if (!s.isFeedTabHidden(c.id) &&
+            (present.contains(c.id) || active == c.id))
+          [c.id, c.label],
     ];
-    final active = controller.activeTab;
     return SizedBox(
       height: 46,
       child: ListView.separated(

@@ -58,8 +58,8 @@ class NodeSpeedTester {
     return u.replace(host: host).toString();
   }
 
-  /// 并行测试全部候选节点（真实 url_list 里出现的节点优先用原始地址，其它节点替换 host 试）。
-  /// 返回按「可用优先、耗时升序」排序的结果。
+  /// 并行测试候选节点：只用视频 url_list 里真实存在的各节点地址（不改写 host，
+  /// 跨节点改写签名不通用，会导致起播慢甚至 Source error）。返回「可用优先、耗时升序」。
   static Future<List<NodeSpeedResult>> test(List<String> sampleUrls, {int timeoutMs = 2600}) async {
     final byHost = <String, String>{};
     for (final u in sampleUrls) {
@@ -67,11 +67,7 @@ class NodeSpeedTester {
       final h = hostOf(u);
       if (h.isNotEmpty) byHost.putIfAbsent(h, () => u);
     }
-    final first = sampleUrls.firstWhere((u) => u.startsWith('http'), orElse: () => '');
-    if (first.isEmpty) return const <NodeSpeedResult>[];
-    for (final h in knownHosts) {
-      byHost.putIfAbsent(h, () => replaceHost(first, h));
-    }
+    if (byHost.isEmpty) return const <NodeSpeedResult>[];
     final entries = byHost.entries.take(16).toList();
     final results = await Future.wait(
       entries.map((e) => _testOne(e.value, e.key, timeoutMs)),

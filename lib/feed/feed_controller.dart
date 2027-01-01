@@ -78,6 +78,28 @@ class FeedController extends ChangeNotifier {
   int _lowBandwidthTicks = 0;
   bool _nodeTestedThisLaunch = false;
   bool _nodeTesting = false;
+  /// 节点优选导致源错误过的视频：之后该视频改回原始地址。
+  final Set<String> _nodeFailedIds = <String>{};
+  /// 顶栏分类 tab 只显示当前视频列表里实际出现过的分类。
+  Set<String> _presentCategories = <String>{};
+  Set<String> get presentCategories => _presentCategories;
+  /// 控制器提示消息（由 FeedPage 监听后弹顶部 toast）。
+  String notice = '';
+  int noticeSeq = 0;
+  void postNotice(String msg) {
+    notice = msg;
+    noticeSeq++;
+    notifyListeners();
+  }
+
+  void _recomputePresentCategories() {
+    final present = <String>{};
+    for (final it in _items) {
+      final id = VideoCategories.detect(it);
+      if (id != null) present.add(id);
+    }
+    _presentCategories = present;
+  }
   double _commentInset = 0;
   bool _commentsOpen = false;
   final Map<String, List<DanmakuItem>> _danmaku = <String, List<DanmakuItem>>{};
@@ -253,16 +275,18 @@ class FeedController extends ChangeNotifier {
     return item.urlFor(q);
   }
 
-  /// 把 URL 的 host 换成优选节点（测速验证过可用的节点；未设置时保持原地址）。
-  String _applyNode(String url) {
-    if (url.isEmpty) return url;
+  /// 优选节点只在视频 url_list 里真实带该节点地址时采用；不做跨节点 host 改写
+  /// （签名不通用，硬改会起播慢甚至 Source error）。
+  String _urlForItem(FeedItem item) {
+    final base = _baseUrlForItem(item);
+    if (base.isEmpty) return '';
+    if (_nodeFailedIds.contains(item.id)) return base;
     final host = settings.preferredNode;
-    if (host.isEmpty) return url;
-    if (NodeSpeedTester.hostOf(url) == host) return url;
-    return NodeSpeedTester.replaceHost(url, host);
+    if (host.isEmpty) return base;
+    final onHost = item.urlOnHost(host);
+    if (onHost != null && onHost.isNotEmpty) return onHost;
+    return base;
   }
-
-  String _urlForItem(FeedItem item) => _applyNode(_baseUrlForItem(item));
 
   /// 启动/手动节点测速：用真实视频地址测试各 CDN 节点，按耗时排序存设置；
   /// 自动优选模式下直接选最快节点作为后续播放节点。
@@ -478,6 +502,7 @@ class FeedController extends ChangeNotifier {
       await reloadFeed();
     } else {
       _items = List<FeedItem>.unmodifiable(next);
+      _recomputePresentCategories();
       if (_index >= _items.length) _index = _items.length - 1;
       _endingHandled = false;
       _paused = false;
@@ -716,17 +741,19 @@ class FeedController extends ChangeNotifier {
       player.log(
           'reload tab=$tab pages=$pages skipped=$skipped skipPages=$skipPages collected=${collected.length} beauty=${collected.where((e) => _beautyScore(e) > 0).length} watched=${watched.length}');
       var needBackfill = false;
+      if (categoryTab != null && collected.isEmpty) {
+        // 指定分类没拉到对应数据：自动回退到推荐并提示（不拿无关视频充数）。
+        final label = VideoCategories.byId(categoryTab)?.label ?? categoryTab;
+        player.log('category $categoryTab empty -> fallback recommend');
+        await settings.setFeedTab('recommend');
+        _activeTab = 'recommend';
+        postNotice('「$label」暂时没有拉到相关视频，已回到推荐');
+        await reloadFeed();
+        return;
+      }
       if (collected.isEmpty) {
         // 先降级显示第一页（保证有内容），后台继续翻页找没看过的。
-        if (categoryTab != null) {
-          collected.addAll(firstPage.where((e) => VideoCategories.matches(e, categoryTab)));
-          if (collected.isEmpty) {
-            collected.addAll(fetched.where((e) => VideoCategories.looseMatches(e, categoryTab)));
-          }
-          if (collected.isEmpty) collected.addAll(fetched);
-        } else {
-          collected.addAll(firstPage);
-        }
+        collected.addAll(firstPage);
         needBackfill = true;
       }
       if (collected.isEmpty) {
@@ -811,6 +838,7 @@ class FeedController extends ChangeNotifier {
       ..clear()
       ..addAll(incoming.map((e) => e.id));
     _items = List<FeedItem>.unmodifiable(incoming);
+    _recomputePresentCategories();
     final list2 = incoming;
     player.log(
       'feed applied count=${list2.length} raw=${list.length} skippedAds=${DouyinApi.lastSkippedAds} '
@@ -914,6 +942,7 @@ class FeedController extends ChangeNotifier {
       );
       if (fresh.isNotEmpty) {
         _items = List<FeedItem>.unmodifiable([..._items, ...fresh]);
+        _recomputePresentCategories();
         notifyListeners();
         await _syncWindow(playCurrent: false);
         if (chain < 6 && _items.length - _index < 9) {
@@ -945,6 +974,7 @@ class FeedController extends ChangeNotifier {
     if (drop <= 0) return;
     final dropIds = _items.take(drop).map((e) => e.id).toSet();
     _items = List<FeedItem>.unmodifiable(_items.sublist(drop));
+    _recomputePresentCategories();
     final moved = <int, _PlayerHandle>{};
     final dropped = <_PlayerHandle>[];
     _players.forEach((idx, h) {
@@ -1477,6 +1507,36 @@ class FeedController extends ChangeNotifier {
       case 'error':
         if (handle != null) handle.preparedUrl = null;
         if (playerId != _currentPlayerId) return;
+        // 优选节点导致 Source error：该视频改回原始地址重试一次（之后不再对该视频用优选节点）。
+        final item = current;
+        final prefHost = settings.preferredNode;
+        final baseUrl = _baseUrlForItem(item);
+        if (prefHost.isNotEmpty &&
+            !_nodeFailedIds.contains(item.id) &&
+            baseUrl.isNotEmpty &&
+            NodeSpeedTester.hostOf(baseUrl) != prefHost) {
+          _nodeFailedIds.add(item.id);
+          player.log('player error on node $prefHost -> fallback original for ${item.id}');
+          _error = null;
+          _buffering = true;
+          notifyListeners();
+          final saved = _position;
+          unawaited(() async {
+            final h = _players[_index];
+            if (h == null) return;
+            await player.prepare(
+              h.playerId,
+              baseUrl,
+              autoPlay: !_paused,
+              videoWidth: item.width,
+              videoHeight: item.height,
+            );
+            if (saved > Duration.zero) {
+              await player.seekTo(h.playerId, saved);
+            }
+          }());
+          return;
+        }
         _error = event['message'] as String? ?? '播放失败';
         _paused = true;
         _buffering = false;
