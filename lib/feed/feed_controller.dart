@@ -78,6 +78,8 @@ class FeedController extends ChangeNotifier {
   int _lowBandwidthTicks = 0;
   bool _nodeTestedThisLaunch = false;
   bool _nodeTesting = false;
+  int _switchAtMs = 0;
+  String _readyLoggedKey = '';
   /// 节点优选导致源错误过的视频：之后该视频改回原始地址。
   final Set<String> _nodeFailedIds = <String>{};
   /// 顶栏分类 tab 只显示当前视频列表里实际出现过的分类。
@@ -502,7 +504,6 @@ class FeedController extends ChangeNotifier {
       await reloadFeed();
     } else {
       _items = List<FeedItem>.unmodifiable(next);
-      _recomputePresentCategories();
       if (_index >= _items.length) _index = _items.length - 1;
       _endingHandled = false;
       _paused = false;
@@ -615,22 +616,17 @@ class FeedController extends ChangeNotifier {
       // 一直补到有足够的没看过的视频（最多翻 4 页）；全被过滤才降级用第一页。
       final watched = <String>{..._watchedIds};
       final collected = <FeedItem>[];
-      final fetched = <FeedItem>[];
       final seen = <String>{};
       var firstPage = <FeedItem>[];
-      // 每次启动/刷新都从第一页游标开始，顺序翻几页（skipPages）再取内容：
-      // 复用上次保存的旧游标会一直返回同一批视频（游标过期后服务端原地返回）。
       var cursor = '0';
       var hasMore = true;
       var pages = 0;
       _lastSkippedLow = 0;
-      // 重装/首次启动本地游标被清空时，按当前时间随机跳过前 1~3 页，
-      // 避免每次重装都从第一页拉到同一批默认视频。
+      // 每次启动随机跳过 0~1 页（接口单次约 3 秒，跳太多启动很慢；推荐结果本身会随时间变化）。
       final baseSkip = _skipOverride >= 0
           ? _skipOverride
-          : (DateTime.now().microsecondsSinceEpoch ~/ 1000) % 6;
-      // 推荐流 /tab/feed 的 refresh_index 从 1 顺序递增（跳页靠 skipPages 消耗前面的批次）。
-      final baseRefresh = 1;
+          : (DateTime.now().microsecondsSinceEpoch ~/ 1000) % 2;
+      const baseRefresh = 1;
       var skipped = 0;
       final tab = activeTab;
       _activeTab = tab;
@@ -638,11 +634,9 @@ class FeedController extends ChangeNotifier {
       final recommendTab = tab == 'recommend';
       final featuredTab = tab == 'featured';
       final categoryTab = (recommendTab || featuredTab) ? null : tab;
-      // 分类 tab 从第 1 页直接筛（不随机跳页）、并发 4 页拉取，命中 4 条或满 16 页就停；
-      // 推荐/精选保留随机跳页并串行翻页。
       final skipPages = categoryTab != null ? 0 : baseSkip;
-      final maxPages = categoryTab != null ? 12 : 8 + skipPages;
-      final targetCount = categoryTab != null ? 4 : 8;
+      final maxPages = categoryTab != null ? 8 : 8;
+      final targetCount = categoryTab != null ? 4 : 5;
       Future<void>? nodeFuture;
       var landscapeKept = 0;
 
@@ -666,60 +660,32 @@ class FeedController extends ChangeNotifier {
         }
       }
 
-      if (categoryTab != null) {
-        const batchSize = 4;
-        while (pages < maxPages && collected.length < targetCount && hasMore) {
-          final batch = <int>[];
-          for (var k = 0; k < batchSize && pages + k < maxPages; k++) {
-            batch.add(pages + k);
-          }
-          final results = await Future.wait(batch.map((p) {
-            return DouyinApi.fetchFeed(
-              count: 20,
-              refreshIndex: baseRefresh + p,
-              cursor: cursor,
-              watchIds: List<String>.from(_recentPlayed),
-              likeIds: _likedIds.take(10).toList(),
-            ).then<FeedPage?>((v) => v, onError: (_) => null);
-          }));
-          var any = false;
-          for (final page in results) {
-            if (page == null || page.items.isEmpty) continue;
-            any = true;
-            maybeStartNodeTest(page.items);
-            if (firstPage.isEmpty) firstPage = page.items;
-            for (final item in page.items) {
-              if (!seen.add(item.id)) continue;
-              if (_isLowQualityItem(item)) {
-                _lastSkippedLow++;
-                continue;
-              }
-              fetched.add(item);
-              if (!VideoCategories.matches(item, categoryTab)) continue;
-              collected.add(item);
-            }
-          }
-          pages += batch.length;
-          hasMore = any;
-          if (!any) break;
+      // 统一并发翻页：分类 tab 每批 4 页，推荐/精选每批 2 页（接口单次约 3 秒，并发把首屏压到约 1 轮）。
+      final batchSize = categoryTab != null ? 4 : 2;
+      while (pages < maxPages && collected.length < targetCount && hasMore) {
+        final batch = <int>[];
+        for (var k = 0; k < batchSize && pages + k < maxPages; k++) {
+          batch.add(pages + k);
         }
-      } else {
-        while (pages < maxPages && collected.length < targetCount && hasMore) {
-          final page = await DouyinApi.fetchFeed(
+        final results = await Future.wait(batch.map((p) {
+          return DouyinApi.fetchFeed(
             count: 20,
-            refreshIndex: baseRefresh + pages,
+            refreshIndex: baseRefresh + p,
             cursor: cursor,
             watchIds: List<String>.from(_recentPlayed),
             likeIds: _likedIds.take(10).toList(),
-          );
-          if (page.items.isEmpty) break;
-          cursor = page.cursor;
-          hasMore = page.hasMore;
-          pages++;
+          ).then<FeedPage?>((v) => v, onError: (_) => null);
+        }));
+        var any = false;
+        for (var bi = 0; bi < results.length; bi++) {
+          final page = results[bi];
+          final pageIndex = batch[bi];
+          if (page == null || page.items.isEmpty) continue;
+          any = true;
           maybeStartNodeTest(page.items);
-          if (skipped < skipPages) {
+          if (pageIndex < skipPages) {
             skipped++;
-            player.log('reload skip page=$skipped/$skipPages (fresh start)');
+            player.log('reload skip page=$pageIndex/$skipPages (fresh start)');
             continue;
           }
           if (firstPage.isEmpty) firstPage = page.items;
@@ -729,7 +695,9 @@ class FeedController extends ChangeNotifier {
               _lastSkippedLow++;
               continue;
             }
-            fetched.add(item);
+            if (categoryTab != null && !VideoCategories.matches(item, categoryTab)) {
+              continue;
+            }
             if (recommendTab && item.width > item.height) {
               if (landscapeKept >= 1) continue;
               landscapeKept++;
@@ -737,6 +705,9 @@ class FeedController extends ChangeNotifier {
             collected.add(item);
           }
         }
+        pages += batch.length;
+        hasMore = any;
+        if (!any) break;
       }
       player.log(
           'reload tab=$tab pages=$pages skipped=$skipped skipPages=$skipPages collected=${collected.length} beauty=${collected.where((e) => _beautyScore(e) > 0).length} watched=${watched.length}');
@@ -942,7 +913,6 @@ class FeedController extends ChangeNotifier {
       );
       if (fresh.isNotEmpty) {
         _items = List<FeedItem>.unmodifiable([..._items, ...fresh]);
-        _recomputePresentCategories();
         notifyListeners();
         await _syncWindow(playCurrent: false);
         if (chain < 6 && _items.length - _index < 9) {
@@ -974,7 +944,6 @@ class FeedController extends ChangeNotifier {
     if (drop <= 0) return;
     final dropIds = _items.take(drop).map((e) => e.id).toSet();
     _items = List<FeedItem>.unmodifiable(_items.sublist(drop));
-    _recomputePresentCategories();
     final moved = <int, _PlayerHandle>{};
     final dropped = <_PlayerHandle>[];
     _players.forEach((idx, h) {
@@ -1059,6 +1028,7 @@ class FeedController extends ChangeNotifier {
       if (handle.preparedUrl != url) {
         handle.preparedUrl = url;
         await player.setLoop(handle.playerId, _looping);
+        final prepareSw = Stopwatch()..start();
         await player.prepare(
           handle.playerId,
           url,
@@ -1066,6 +1036,8 @@ class FeedController extends ChangeNotifier {
           videoWidth: item.width,
           videoHeight: item.height,
         );
+        player.log(
+            'prepare page=$i took=${prepareSw.elapsedMilliseconds}ms host=${Uri.tryParse(url)?.host ?? ''} auto=${isCurrent && playCurrent}');
         await player.setSpeed(
           handle.playerId,
           isCurrent && _tempSpeed > 0 ? _tempSpeed : settings.playbackSpeed,
@@ -1131,6 +1103,8 @@ class FeedController extends ChangeNotifier {
 
   /// 滑到下一/上一条：旧页暂停回零，新页（已预加载）直接播放，控件复位为隐藏。
   Future<void> onPageChanged(int index) async {
+    _switchAtMs = DateTime.now().millisecondsSinceEpoch;
+    _readyLoggedKey = '';
     player.log('onPageChanged -> $index');
     if (index == _index || index < 0 || index >= _items.length) return;
     _rememberPosition();
@@ -1166,6 +1140,8 @@ class FeedController extends ChangeNotifier {
       notifyListeners();
     }
     _rememberPlayed(current.id);
+    player.log(
+        'page switched idx=$index took=${DateTime.now().millisecondsSinceEpoch - _switchAtMs}ms paused=$_paused buffering=$_buffering');
     unawaited(_ensureDanmaku(current));
     _watchedIds.add(current.id);
     unawaited(settings.addHistory(current));
@@ -1482,6 +1458,14 @@ class FeedController extends ChangeNotifier {
         }
         if (playerId != _currentPlayerId) return;
         _buffering = event['buffering'] == true;
+        if (!_buffering && _error == null && _switchAtMs > 0) {
+          final key = '$_index|$_switchAtMs';
+          if (_readyLoggedKey != key) {
+            _readyLoggedKey = key;
+            player.log(
+                'page ready idx=$_index afterSwitch=${DateTime.now().millisecondsSinceEpoch - _switchAtMs}ms pos=${_position.inMilliseconds}');
+          }
+        }
         _duration =
             Duration(milliseconds: (event['durationMs'] as num?)?.toInt() ?? 0);
         final pos = event['positionMs'] as num?;

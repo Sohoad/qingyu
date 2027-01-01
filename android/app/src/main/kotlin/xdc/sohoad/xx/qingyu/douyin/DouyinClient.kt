@@ -543,6 +543,7 @@ class DouyinClient(context: Context) {
     fun fetchMobileFeed(
         refreshIndex: Int,
         ids: List<String>,
+        count: Int = 10,
         callback: (Result<String>) -> Unit,
     ) {
         executor.execute {
@@ -567,7 +568,7 @@ class DouyinClient(context: Context) {
                     "os_version" to osVer,
                     "os_api" to Build.VERSION.SDK_INT.toString(),
                     "language" to "zh",
-                    "count" to "10",
+                    "count" to count.coerceIn(10, 20).toString(),
                     "refresh_index" to ff.toString(),
                     "device_id" to mobileId("mobile_feed_device_id"),
                     "install_id" to mobileId("mobile_feed_install_id"),
@@ -592,6 +593,7 @@ class DouyinClient(context: Context) {
                     }
                     executor.execute {
                         try {
+                            val reqStart = System.currentTimeMillis()
                             val url = "https://aweme.snssdk.com" + path + "?" + query +
                                 "&a_bogus=" + URLEncoder.encode(bogus, "UTF-8")
                             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -617,7 +619,7 @@ class DouyinClient(context: Context) {
                                 }
                             } else raw
                             val body = String(bytes, Charsets.UTF_8)
-                            log("mfeedv2 http=$code raw=${raw.size} dec=${body.length} head=${body.take(120)}")
+                            log("mfeedv2 http=$code raw=${raw.size} dec=${body.length} took=${System.currentTimeMillis() - reqStart}ms head=${body.take(120)}")
                             if (code !in 200..299 || body.isBlank()) {
                                 post(callback, Result.failure(IllegalStateException("移动推荐 HTTP $code: ${body.take(120)}")))
                             } else {
@@ -653,7 +655,7 @@ class DouyinClient(context: Context) {
         } else {
             (shownSnapshot().takeLast(10) + watchIds + likeIds).distinct().take(10)
         }
-        fetchMobileFeed(refreshIndex.coerceAtLeast(1), ids) { mr ->
+        fetchMobileFeed(refreshIndex.coerceAtLeast(1), ids, count) { mr ->
             val body = mr.getOrNull()
             var has = 0
             if (body != null) {

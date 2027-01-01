@@ -2,6 +2,7 @@ package xdc.sohoad.xx.qingyu.player
 
 import android.content.Context
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import android.util.Log
 import android.view.Surface
@@ -13,6 +14,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -49,6 +52,8 @@ class TextureVideoPlayer(
     private var surfaceHeight = 0
     private var disposed = false
     private var currentUrl: String = ""
+    private var prepareAtMs: Long = 0L
+    private var firstFrameLogged: Boolean = false
 
     private val httpDataSourceFactory = DefaultHttpDataSource.Factory()
         .setTransferListener(bandwidthMeter.transferListener)
@@ -62,6 +67,8 @@ class TextureVideoPlayer(
             ),
         )
         .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(4000)
+        .setReadTimeoutMs(6000)
 
     // 高码率/高帧率/HDR/Dolby Vision 支持：解码失败自动回退其它解码器、放开码率/分辨率上限、加大缓冲。
     private val renderersFactory = DefaultRenderersFactory(context)
@@ -99,11 +106,28 @@ class TextureVideoPlayer(
 
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
+            val st = when (playbackState) {
+                Player.STATE_IDLE -> "idle"
+                Player.STATE_BUFFERING -> "buffering"
+                Player.STATE_READY -> "ready"
+                Player.STATE_ENDED -> "ended"
+                else -> "?"
+            }
+            Log.i(
+                "qingyuPlayer",
+                "state id=$playerId $st pos=${player.currentPosition} buffered=${player.bufferedPosition} " +
+                    "sincePrepare=${SystemClock.elapsedRealtime() - prepareAtMs}ms",
+            )
             emitStatus()
             syncTicker()
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            Log.i(
+                "qingyuPlayer",
+                "isPlaying id=$playerId $isPlaying pos=${player.currentPosition} buffered=${player.bufferedPosition} " +
+                    "sincePrepare=${SystemClock.elapsedRealtime() - prepareAtMs}ms",
+            )
             emitStatus()
             syncTicker()
         }
@@ -181,7 +205,52 @@ class TextureVideoPlayer(
                     output: Any,
                     renderTimeMs: Long,
                 ) {
-                    Log.i("qingyuPlayer", "firstFrame id=$playerId at=${eventTime.realtimeMs}")
+                    val elapsed = SystemClock.elapsedRealtime() - prepareAtMs
+                    if (!firstFrameLogged) {
+                        firstFrameLogged = true
+                        Log.i(
+                            "qingyuPlayer",
+                            "firstFrame id=$playerId afterPrepare=${elapsed}ms pos=${player.currentPosition} buffered=${player.bufferedPosition}",
+                        )
+                    } else {
+                        Log.i("qingyuPlayer", "firstFrame id=$playerId again afterPrepare=${elapsed}ms")
+                    }
+                }
+
+                override fun onLoadStarted(
+                    eventTime: AnalyticsListener.EventTime,
+                    loadEventInfo: LoadEventInfo,
+                    mediaLoadData: MediaLoadData,
+                ) {
+                    Log.i(
+                        "qingyuPlayer",
+                        "loadStart id=$playerId type=${mediaLoadData.dataType} uri=${loadEventInfo.uri}",
+                    )
+                }
+
+                override fun onLoadCompleted(
+                    eventTime: AnalyticsListener.EventTime,
+                    loadEventInfo: LoadEventInfo,
+                    mediaLoadData: MediaLoadData,
+                ) {
+                    Log.i(
+                        "qingyuPlayer",
+                        "loadDone id=$playerId ms=${loadEventInfo.loadDurationMs} bytes=${loadEventInfo.bytesLoaded} " +
+                            "type=${mediaLoadData.dataType} elapsed=${SystemClock.elapsedRealtime() - prepareAtMs}ms",
+                    )
+                }
+
+                override fun onDownstreamFormatChanged(
+                    eventTime: AnalyticsListener.EventTime,
+                    mediaLoadData: MediaLoadData,
+                ) {
+                    val f = mediaLoadData.trackFormat
+                    Log.i(
+                        "qingyuPlayer",
+                        "downstreamFormat id=$playerId type=${mediaLoadData.dataType} " +
+                            "mime=${f?.sampleMimeType} ${f?.width}x${f?.height} fps=${f?.frameRate} bw=${f?.bitrate} " +
+                            "elapsed=${SystemClock.elapsedRealtime() - prepareAtMs}ms",
+                    )
                 }
             })
         } catch (_: Throwable) {
@@ -204,6 +273,8 @@ class TextureVideoPlayer(
     fun prepare(url: String, autoPlay: Boolean, widthHint: Int, heightHint: Int) {
         hasMedia = true
         currentUrl = url
+        prepareAtMs = SystemClock.elapsedRealtime()
+        firstFrameLogged = false
         if (widthHint > 0 && heightHint > 0) {
             videoWidth = widthHint
             videoHeight = heightHint
