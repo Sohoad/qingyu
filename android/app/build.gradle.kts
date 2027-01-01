@@ -1,5 +1,24 @@
+import com.github.megatronking.stringfog.plugin.StringFogExtension
+import com.github.megatronking.stringfog.plugin.StringFogMode
 import java.io.FileInputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.Properties
+
+buildscript {
+    repositories {
+        // StringFog 5.3.0 已随仓库自带（android/stringfog-repo），不依赖外部网络也能构建。
+        maven { url = uri("../stringfog-repo") }
+        mavenLocal()
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath("com.github.megatronking.stringfog:gradle-plugin:5.3.0")
+        classpath("com.github.megatronking.stringfog:xor:5.3.0")
+    }
+}
 
 plugins {
     id("com.android.application")
@@ -7,12 +26,27 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// 与 HyperOSToolkit 同款签名：key/key0，口令写在 android/local.properties 的 hrt.* 里。
-val keystoreProperties = Properties()
-val keystorePropertiesFile = rootProject.file("local.properties")
-if (keystorePropertiesFile.exists()) {
-    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+// 与 Omini 同款：发布版启用 StringFog 字符串加密（bytes 模式，xor 实现）。
+apply(plugin = "stringfog")
+configure<StringFogExtension> {
+    packageName = "xdc.sohoad"
+    implementation = "com.github.megatronking.stringfog.xor.MultiStringFogImpl"
+    enable = true
+    fogPackages = arrayOf("xdc.sohoad")
+    mode = StringFogMode.bytes
 }
+
+// 与 Omini 同款签名：口令放 android/keystore.properties（已 gitignore），缺文件时不启用发布签名。
+val ksFile = rootProject.file("keystore.properties")
+val ksProps = Properties()
+if (ksFile.exists()) {
+    FileInputStream(ksFile).use { ksProps.load(it) }
+}
+fun prop(name: String): String = (ksProps.getProperty(name) ?: "").trim()
+val hasReleaseKey = ksFile.exists() &&
+    prop("storeFile").isNotEmpty() &&
+    prop("storePassword").isNotEmpty() &&
+    prop("keyAlias").isNotEmpty()
 
 android {
     namespace = "xdc.sohoad.xx.qingyu"
@@ -24,39 +58,52 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    val autoVersionCode = System.currentTimeMillis().toString().take(5).toInt()
+    val autoVersionName = SimpleDateFormat("yy.MM.dd-HHmm", Locale.getDefault()).format(Date())
+
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "xdc.sohoad.xx.qingyu"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
-        // 版本号与 HyperOSToolkit 同款：versionCode 用 Unix 秒，versionName 语义化版本。
-        versionCode = (System.currentTimeMillis() / 1000).toInt()
-        versionName = "1.0.0"
+        // 与 Omini 同款自动版本号：versionCode 取时间戳前 5 位；versionName 精确到分钟 yy.MM.dd-HHmm。
+        versionCode = autoVersionCode
+        versionName = autoVersionName
     }
 
     signingConfigs {
-        create("release") {
-            storeFile = rootProject.file(keystoreProperties.getProperty("hrt.storeFile") ?: "key/key0")
-            storePassword = keystoreProperties.getProperty("hrt.storePassword")
-            keyAlias = keystoreProperties.getProperty("hrt.keyAlias") ?: "key0"
-            keyPassword = keystoreProperties.getProperty("hrt.keyPassword")
+        if (hasReleaseKey) {
+            create("release") {
+                storeFile = rootProject.file(prop("storeFile"))
+                storePassword = prop("storePassword")
+                keyAlias = prop("keyAlias")
+                keyPassword = prop("keyPassword").ifEmpty { prop("storePassword") }
+            }
         }
     }
 
     buildTypes {
         release {
-            // 本地有 key/key0 就用同款 release 签名；CI 没放密钥时退回 debug 签名，保证能出包。
-            val ksFile = rootProject.file(keystoreProperties.getProperty("hrt.storeFile") ?: "key/key0")
-            signingConfig = if (ksFile.exists()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            // Omini 同款：发布版开启混淆 + 资源压缩 + StringFog 字符串加密。
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            // 有 keystore.properties → release 签名；否则 -PuseDebugSign → debug 签名；都没有则不出签名包（产物仅检查用）。
+            when {
+                hasReleaseKey -> signingConfig = signingConfigs.getByName("release")
+                project.hasProperty("useDebugSign") ->
+                    signingConfig = signingConfigs.getByName("debug")
+            }
+        }
+    }
+
+    androidComponents {
+        onVariants(selector().all()) { variant ->
+            variant.outputs.forEach { output ->
+                // 产物名参考 Omini：qingyu-v<版本名>_<构建类型>_<版本号>.apk
+                output.outputFileName.set("qingyu-v${autoVersionName}_${variant.buildType}_${autoVersionCode}.apk")
             }
         }
     }
@@ -65,6 +112,8 @@ android {
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+        // 关闭 indy 字符串拼接（StringFog 只改 const-string，indy 拼接会绕过加密）；同 Omini。
+        freeCompilerArgs.add("-Xstring-concat=inline")
     }
 }
 
@@ -76,5 +125,6 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     // 百度移动统计 SDK（本地 jar：Baidu_Mtj_android_4.0.11.1）
     implementation(files("libs/Baidu_Mtj_android_4.0.11.1.jar"))
+    // StringFog xor 加解密实现（运行时解密 StringFog 加密后的字符串）
+    implementation("com.github.megatronking.stringfog:xor:5.3.0")
 }
-

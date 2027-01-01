@@ -1,0 +1,83 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "com.github.megatronking.stringfog",
+    "module": "core",
+    "version": "5.3.0",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.5.0"
+    }
+  },
+  "variants": [
+    {
+      "name": "apiElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.version": 11,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-api"
+      },
+      "files": [
+        {
+          "name": "core-5.3.0.jar",
+          "url": "core-5.3.0.jar",
+          "size": 24734,
+          "sha512": "00a95dbe953cf50c9f3caf900d16bc28024b934d1dad56720d05fa5758738e1587626f64b8bbfb53569ff793e975b787ceb5ff643b9c416f940acc7c16a52f4f",
+          "sha256": "e85712c3251b46fdee532a84a0f79679ce0fad862b31002b922b960df69ffb47",
+          "sha1": "e27d510650c238d0e0f38d174598c503040fafff",
+          "md5": "d990d9b6726160935402cd768bf28f9c"
+        }
+      ]
+    },
+    {
+      "name": "runtimeElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.version": 11,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "org.ow2.asm",
+          "module": "asm",
+          "version": {
+            "requires": "9.2"
+          }
+        },
+        {
+          "group": "com.squareup",
+          "module": "javawriter",
+          "version": {
+            "requires": "2.5.1"
+          }
+        },
+        {
+          "group": "com.github.megatronking.stringfog",
+          "module": "interface",
+          "version": {
+            "requires": "5.3.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "core-5.3.0.jar",
+          "url": "core-5.3.0.jar",
+          "size": 24734,
+          "sha512": "00a95dbe953cf50c9f3caf900d16bc28024b934d1dad56720d05fa5758738e1587626f64b8bbfb53569ff793e975b787ceb5ff643b9c416f940acc7c16a52f4f",
+          "sha256": "e85712c3251b46fdee532a84a0f79679ce0fad862b31002b922b960df69ffb47",
+          "sha1": "e27d510650c238d0e0f38d174598c503040fafff",
+          "md5": "d990d9b6726160935402cd768bf28f9c"
+        }
+      ]
+    }
+  ]
+}

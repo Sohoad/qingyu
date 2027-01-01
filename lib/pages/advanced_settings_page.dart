@@ -6,6 +6,7 @@ import '../player/video_quality.dart';
 import '../settings/settings_controller.dart';
 import '../widgets/ambient_backdrop.dart';
 import '../about_info.dart';
+import '../update/app_version.dart';
 import '../update/update_checker.dart';
 import '../widgets/top_toast.dart';
 import 'credentials_page.dart';
@@ -163,9 +164,9 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
           '连不上 GitHub，或仓库 $kGithubOwner/$kGithubRepo 还没有发布 Release。');
       return;
     }
-    if (!isNewerVersion(info.tagName, kAppVersion)) {
+    if (!isNewerVersion(info.tagName, appVersion)) {
       await _showInfoDialog('已是最新版本',
-          '当前版本 v$kAppVersion，GitHub 最新版本 ${info.tagName.isEmpty ? '未知' : info.tagName}。');
+          '当前版本 v$appVersion，GitHub 最新版本 ${info.tagName.isEmpty ? '未知' : info.tagName}。');
       return;
     }
     final go = await showDialog<bool>(
@@ -177,7 +178,7 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
         content: SingleChildScrollView(
           child: Text(
             (info.body.trim().isEmpty ? '暂无更新说明。' : info.body.trim()) +
-                '\n\n当前版本：v$kAppVersion',
+                '\n\n当前版本：v$appVersion',
             style: const TextStyle(
                 color: Colors.white70, fontSize: 13, height: 1.5),
           ),
@@ -620,17 +621,17 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
                               color: Color(0xFF1E222C), size: 30),
                         ),
                         const SizedBox(width: 12),
-                        const Column(
+                        Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('轻遇',
+                            const Text('轻遇',
                                 style: TextStyle(
                                     color: Colors.white,
                                     fontSize: 16,
                                     fontWeight: FontWeight.w700)),
-                            SizedBox(height: 2),
-                            Text('作者 $kAuthorName · v$kAppVersion',
-                                style: TextStyle(
+                            const SizedBox(height: 2),
+                            Text('作者 $kAuthorName · v$appVersion',
+                                style: const TextStyle(
                                     color: Colors.white54, fontSize: 12)),
                           ],
                         ),

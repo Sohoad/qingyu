@@ -39,6 +39,15 @@ class DouyinApi {
   static Future<String> getCookie() async =>
       (await _channel.invokeMethod<String>('getCookie')) ?? '';
 
+  /// 当前安装包版本名（Android PackageInfo.versionName）。
+  static Future<String> getAppVersion() async {
+    try {
+      return (await _channel.invokeMethod<String>('getVersionName')) ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   /// 是否已登录（Cookie 里有 sessionid / sid_tt）。
   static Future<bool> hasLogin() async {
     try {

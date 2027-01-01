@@ -1,0 +1,96 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "com.github.megatronking.stringfog",
+    "module": "gradle-plugin",
+    "version": "5.3.0",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.5.0"
+    }
+  },
+  "variants": [
+    {
+      "name": "apiElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.jvm.version": 17,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-api",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.2.10"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "gradle-plugin-5.3.0.jar",
+          "url": "gradle-plugin-5.3.0.jar",
+          "size": 21411,
+          "sha512": "3ff77c858257c9fcb15fdb77fac44c18064694a0a5f2a035527892359d88834e782341036858d1f58497a3298b742b0212840258cac2f2d17567489159f9ef27",
+          "sha256": "36252d058398b70896b55bb807658c937399a7f7d5b125e034ed1319850930a7",
+          "sha1": "7d618abe6722499a46bbcf0182fe0e4acade1509",
+          "md5": "44610e2ebcd5852c765d01fb1b434705"
+        }
+      ]
+    },
+    {
+      "name": "runtimeElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.jvm.version": 17,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "dependencies": [
+        {
+          "group": "com.github.megatronking.stringfog",
+          "module": "core",
+          "version": {
+            "requires": "5.3.0"
+          }
+        },
+        {
+          "group": "com.github.megatronking.stringfog",
+          "module": "interface",
+          "version": {
+            "requires": "5.3.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.2.10"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "gradle-plugin-5.3.0.jar",
+          "url": "gradle-plugin-5.3.0.jar",
+          "size": 21411,
+          "sha512": "3ff77c858257c9fcb15fdb77fac44c18064694a0a5f2a035527892359d88834e782341036858d1f58497a3298b742b0212840258cac2f2d17567489159f9ef27",
+          "sha256": "36252d058398b70896b55bb807658c937399a7f7d5b125e034ed1319850930a7",
+          "sha1": "7d618abe6722499a46bbcf0182fe0e4acade1509",
+          "md5": "44610e2ebcd5852c765d01fb1b434705"
+        }
+      ]
+    }
+  ]
+}

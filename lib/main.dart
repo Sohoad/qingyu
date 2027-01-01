@@ -8,6 +8,7 @@ import 'feed/feed_page.dart';
 import 'player/native_player.dart';
 import 'settings/settings_controller.dart';
 import 'stat/stat_service.dart';
+import 'update/app_version.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -26,6 +27,7 @@ Future<void> main() async {
   ));
 
   final prefs = await SharedPreferences.getInstance();
+  await loadAppVersion();
   final settings = SettingsController(prefs);
   final player = NativeVideoPlayer.instance;
   player.attachEventStream();

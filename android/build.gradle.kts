@@ -2,6 +2,8 @@ allprojects {
     repositories {
         google()
         mavenCentral()
+        // 仓库自带 StringFog 5.3.0（字符串加密运行时 xor）
+        maven { url = uri(rootProject.file("stringfog-repo")) }
     }
 }
 

@@ -25,10 +25,12 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
     private var channel: MethodChannel? = null
     private var client: DouyinClient? = null
     private var activity: Activity? = null
+    private var appContext: android.content.Context? = null
     private var loginDialog: Dialog? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        appContext = binding.applicationContext
         client = DouyinClient(binding.applicationContext)
         channel = MethodChannel(binding.binaryMessenger, CHANNEL).also {
             it.setMethodCallHandler(this)
@@ -50,6 +52,19 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
             }
             "getCookie" -> result.success(c?.cookie ?: "")
             "hasLogin" -> result.success(c?.hasLogin() ?: false)
+            "getVersionName" -> {
+                var v = ""
+                try {
+                    val ctx = appContext
+                    if (ctx != null) {
+                        @Suppress("DEPRECATION")
+                        val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+                        v = info.versionName ?: ""
+                    }
+                } catch (_: Throwable) {
+                }
+                result.success(v)
+            }
             "loginWeb" -> startLoginWeb(result)
             "fetchFeed" -> {
                 val count = call.argument<Int>("count") ?: 18

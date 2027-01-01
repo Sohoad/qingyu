@@ -21,7 +21,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - name: Prepare signing
+      - name: Prepare signing (keystore.properties, same key as Omini)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -31,8 +31,10 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ]; then
             mkdir -p key
             echo "$KEYSTORE_BASE64" | base64 -d > key/key0
-            printf 'hrt.storeFile=../key/key0\nhrt.storePassword=%s\nhrt.keyAlias=%s\nhrt.keyPassword=%s\n' \
-              "$KEYSTORE_PASSWORD" "${KEY_ALIAS:-key0}" "${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" >> android/local.properties
+            printf 'storeFile=../key/key0\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+              "$KEYSTORE_PASSWORD" "${KEY_ALIAS:-key0}" "${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" > android/keystore.properties
+          else
+            echo 'ORG_GRADLE_PROJECT_useDebugSign=true' >> $GITHUB_ENV
           fi
       - run: flutter pub get
       - run: flutter build apk --release

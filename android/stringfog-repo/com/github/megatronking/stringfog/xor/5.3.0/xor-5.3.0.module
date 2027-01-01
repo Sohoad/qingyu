@@ -1,0 +1,78 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "com.github.megatronking.stringfog",
+    "module": "xor",
+    "version": "5.3.0",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.5.0"
+    }
+  },
+  "variants": [
+    {
+      "name": "apiElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.version": 11,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "com.github.megatronking.stringfog",
+          "module": "interface",
+          "version": {
+            "requires": "5.3.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "xor-5.3.0.jar",
+          "url": "xor-5.3.0.jar",
+          "size": 3336,
+          "sha512": "3308dcfdbf875455bb24685affd9035a53d6fd6f2fac704edef8f338ef6d73b129cd0c63c62c07e40a5e424bd9920d91baf1ccf52aa47be30571ee6dac5b75d1",
+          "sha256": "7a58e5de070d5c96547400fe8d4d98c0b18976404fc265bbd6e1495a59740f1a",
+          "sha1": "c84dbf25139ec6549295591601dba7601253adcd",
+          "md5": "5008509fffebc37315082e61d22d198a"
+        }
+      ]
+    },
+    {
+      "name": "runtimeElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.version": 11,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "com.github.megatronking.stringfog",
+          "module": "interface",
+          "version": {
+            "requires": "5.3.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "xor-5.3.0.jar",
+          "url": "xor-5.3.0.jar",
+          "size": 3336,
+          "sha512": "3308dcfdbf875455bb24685affd9035a53d6fd6f2fac704edef8f338ef6d73b129cd0c63c62c07e40a5e424bd9920d91baf1ccf52aa47be30571ee6dac5b75d1",
+          "sha256": "7a58e5de070d5c96547400fe8d4d98c0b18976404fc265bbd6e1495a59740f1a",
+          "sha1": "c84dbf25139ec6549295591601dba7601253adcd",
+          "md5": "5008509fffebc37315082e61d22d198a"
+        }
+      ]
+    }
+  ]
+}

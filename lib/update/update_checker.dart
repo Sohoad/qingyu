@@ -67,10 +67,11 @@ Future<UpdateInfo?> fetchLatestRelease() async {
 }
 
 List<int> _versionParts(String v) {
+  // 支持 Omini 同款 yy.MM.dd-HHmm（把 -HHmm 也当成一段参与比较），以及 1.2.3 语义版本。
   final cleaned = v.trim().replaceAll(RegExp(r'^[vV]'), '');
-  final main = cleaned.split(RegExp(r'[-+]')).first;
-  return main
-      .split('.')
+  return cleaned
+      .split(RegExp(r'[.\-+]'))
+      .where((s) => s.isNotEmpty)
       .map((e) => int.tryParse(e.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0)
       .toList();
 }
