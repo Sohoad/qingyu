@@ -43,6 +43,8 @@ class NativeVideoPlugin :
     private var miniAspect = 16.0 / 9.0
     private var lastActivePlayerId = 0
     private var bgMiniHandled = false
+    private var leaveWasPlaying = false
+    private var leaveAtMs = 0L
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         instance = this
@@ -106,12 +108,33 @@ class NativeVideoPlugin :
         }
     }
 
+    /// 用户按 Home/上滑回桌面（onUserLeaveHint）时立刻暂停：不等 Activity onPause/onStop 的转场完成。
+    fun pauseForLeave() {
+        var anyPlaying = false
+        for (p in players.values) {
+            try {
+                if (p.isPlayingNow()) anyPlaying = true
+                p.pause()
+            } catch (_: Throwable) {
+            }
+        }
+        if (anyPlaying) {
+            leaveWasPlaying = true
+            leaveAtMs = System.currentTimeMillis()
+        }
+        Log.i("qingyuPlayer", "onUserLeaveHint: paused all (wasPlaying=$anyPlaying)")
+    }
+
     /// Activity onPause/onStop 调用：记录当前播放器进度并立刻暂停应用内播放；若开了小窗，同步秒弹小窗（不等 Dart）。
     fun handleAppBackground() {
         val pid = lastActivePlayerId
         val cur = players[pid]
         val pos = cur?.currentPositionMs() ?: 0L
-        val wasPlaying = cur?.isPlayingNow() ?: false
+        val stillPlaying = cur?.isPlayingNow() ?: false
+        val leftRecently = System.currentTimeMillis() - leaveAtMs < 3000L
+        val wasPlaying = stillPlaying || (leftRecently && leaveWasPlaying)
+        leaveWasPlaying = false
+        leaveAtMs = 0L
         pauseAllForBackground()
         if (bgMiniHandled) return
         bgMiniHandled = true
@@ -425,6 +448,15 @@ class NativeVideoPlugin :
             val v = pendingMiniExpand
             pendingMiniExpand = null
             return v
+        }
+
+        /** 用户即将离开界面（Home/上滑回桌面）时调用：立刻暂停。 */
+        @JvmStatic
+        fun onUserLeaving() {
+            try {
+                instance?.pauseForLeave()
+            } catch (_: Throwable) {
+            }
         }
 
         /** Activity onStop 时调用：应用内所有播放器立刻暂停。 */

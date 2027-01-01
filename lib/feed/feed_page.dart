@@ -45,8 +45,11 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
   /// 小窗收起的视频索引/进度（引擎被系统回收后从原生取回，等 feed 加载好再跳）。
   int? _miniBaseIndex;
   List<int>? _pendingMiniExpand;
-  /// 当前停在「加载中」占位页时的目标页索引（新视频到达后自动切到该页播放）。
-  int? _loadingPageIndex;
+  /// 上拉到底部等待下一批视频（底部拉出「加载中」）；加载好后自动切到下一条。
+  bool _waitingNext = false;
+  bool _loadingNextTriggered = false;
+  /// inactive 瞬间暂停时记住原本是否在播放（小窗 autoplay 用）。
+  bool _leaveWasPlaying = false;
   String _miniSourceKey = '';
   bool _miniEnabledLast = false;
 
@@ -156,6 +159,47 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
     ));
   }
 
+  /// 上拉到底部：在底部露出「加载中」，并去拉下一批视频。
+  void _onPullUpForMore() {
+    if (_waitingNext) return;
+    setState(() => _waitingNext = true);
+    unawaited(_loadAndAdvance());
+  }
+
+  Future<void> _loadAndAdvance() async {
+    if (_loadingNextTriggered) return;
+    _loadingNextTriggered = true;
+    final before = _controller.items.length;
+    try {
+      await _controller.loadMoreNow();
+    } finally {
+      _loadingNextTriggered = false;
+    }
+    if (!mounted) return;
+    if (_controller.items.length > before) {
+      _maybeAutoAdvance();
+    } else if (_waitingNext) {
+      // 没拿到新内容：收起底部加载态。
+      setState(() => _waitingNext = false);
+    }
+  }
+
+  /// 加载出了新视频且用户还在底部等待：自动切到下一条播放。
+  void _maybeAutoAdvance() {
+    if (!_waitingNext) return;
+    if (_controller.items.length <= _controller.index + 1) return;
+    _waitingNext = false;
+    final target = _controller.index + 1;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_pageController.hasClients) return;
+      _pageController.animateToPage(
+        target,
+        duration: Duration(milliseconds: _controller.settings.pageSwitchMs),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
   void _onControllerChanged() {
     if (!mounted) return;
     _syncSystemUi();
@@ -165,14 +209,7 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
       _jumpFromMini(p[0], p[1]);
     }
     _pushMiniSource();
-    // 之前停在「加载中」占位页：新视频到了，自动切到该页开始播放。
-    final loadIdx = _loadingPageIndex;
-    if (loadIdx != null && _controller.items.length > loadIdx) {
-      _loadingPageIndex = null;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _controller.onPageChanged(loadIdx);
-      });
-    }
+    _maybeAutoAdvance();
     // 顶栏切换「推荐/精选」后回到第一页。
     final tab = _controller.settings.feedTab;
     if (_lastTab.isEmpty) {
@@ -242,6 +279,7 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
       case AppLifecycleState.resumed:
         _bgHandled = false;
         _controller.player.log('lifecycle resumed miniActive=$_miniActive');
+        _leaveWasPlaying = false;
         if (_miniActive) {
           _miniActive = false;
           unawaited(NativeVideoPlayer.instance.hideMiniPlayer());
@@ -253,11 +291,18 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
         _controller.player.log('lifecycle $state bgHandled=$_bgHandled miniActive=$_miniActive');
         // 不依赖曾经收到过 resumed（观察者注册晚时可能收不到初始 resumed），一律按切后台处理。
         if (!_bgHandled) {
-          final wasPlaying =
-              !_controller.paused && _controller.error == null && _controller.hasFeed;
+          final wasPlaying = _leaveWasPlaying ||
+              (!_controller.paused && _controller.error == null && _controller.hasFeed);
+          _leaveWasPlaying = false;
           unawaited(_enterBackground(wasPlaying));
         }
       case AppLifecycleState.inactive:
+        // 上滑回桌面/切多任务/下拉通知栏的一瞬间就暂停，不等完全进后台。
+        if (_controller.hasFeed && !_controller.paused) {
+          _leaveWasPlaying = true;
+          _controller.player.log('lifecycle inactive -> pause now');
+          unawaited(_controller.pauseBySystem());
+        }
       case AppLifecycleState.detached:
         break;
     }
@@ -367,39 +412,55 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
           return Stack(
             fit: StackFit.expand,
             children: [
+              // 底部「加载中」条放在 PageView 后面：平时被视频完全盖住，上拉露出缝隙时才看得到。
+              if (_waitingNext)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: controller.commentInset,
+                  child: const IgnorePointer(child: _BottomLoadIndicator()),
+                ),
               Padding(
                 padding: EdgeInsets.only(bottom: controller.commentInset),
-                child: PageView.builder(
-                  controller: _pageController,
-                  scrollDirection: Axis.vertical,
-                  allowImplicitScrolling: true,
-                  // 关掉内置 PageScrollPhysics 的弹簧吸附，改用自定义的定时吸附（ms 可调）。
-                  pageSnapping: false,
-                  physics: controller.zoomLocked
-                      ? const NeverScrollableScrollPhysics()
-                      : _SwitchSpeedPhysics(
-                          durationMs: controller.settings.pageSwitchMs,
-                        ),
-                  onPageChanged: _handlePageChanged,
-                  itemCount: controller.items.length + (controller.feedHasMore ? 1 : 0),
-                  itemBuilder: (context, index) {
-                    if (index >= controller.items.length) {
-                      return const _FeedLoadingMorePage();
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: (n) {
+                    final m = n.metrics;
+                    if (m.pixels > m.maxScrollExtent + 6) {
+                      _onPullUpForMore();
+                    } else if (n is OverscrollNotification && n.overscroll > 0) {
+                      _onPullUpForMore();
                     }
-                    final item = controller.items[index];
-                    final showHud =
-                        index == controller.index && controller.showControls;
-                    return _FeedPageLayer(
-                      controller: controller,
-                      item: item,
-                      index: index,
-                      showHud: showHud,
-                      onOpenProfile: () => _openProfile(item),
-                      onOpenComments: () => _openComments(item),
-                      onOpenSettings: _openSettings,
-                      onOpenSearch: _openSearch,
-                    );
+                    return false;
                   },
+                  child: PageView.builder(
+                    controller: _pageController,
+                    scrollDirection: Axis.vertical,
+                    allowImplicitScrolling: true,
+                    // 关掉内置 PageScrollPhysics 的弹簧吸附，改用自定义的定时吸附（ms 可调）。
+                    pageSnapping: false,
+                    physics: controller.zoomLocked
+                        ? const NeverScrollableScrollPhysics()
+                        : _SwitchSpeedPhysics(
+                            durationMs: controller.settings.pageSwitchMs,
+                          ),
+                    onPageChanged: _handlePageChanged,
+                    itemCount: controller.items.length,
+                    itemBuilder: (context, index) {
+                      final item = controller.items[index];
+                      final showHud =
+                          index == controller.index && controller.showControls;
+                      return _FeedPageLayer(
+                        controller: controller,
+                        item: item,
+                        index: index,
+                        showHud: showHud,
+                        onOpenProfile: () => _openProfile(item),
+                        onOpenComments: () => _openComments(item),
+                        onOpenSettings: _openSettings,
+                        onOpenSearch: _openSearch,
+                      );
+                    },
+                  ),
                 ),
               ),
               if (controller.buffering &&
@@ -549,13 +610,7 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
     if (_panelOpen && mounted) {
       Navigator.of(context).maybePop();
     }
-    if (index >= _controller.items.length) {
-      // 滑到列表末尾的「加载中」占位页：触发加载，新视频到达后自动切页播放。
-      _loadingPageIndex = index;
-      unawaited(_controller.loadMoreNow());
-      return;
-    }
-    _loadingPageIndex = null;
+    if (index >= _controller.items.length) return;
     _controller.onPageChanged(index);
   }
 }
@@ -606,33 +661,27 @@ class _FrostedPanel extends StatelessWidget {
   }
 }
 
-/// 上滑到列表末尾、后续视频还没加载时显示的占位页（加载好后自动切到新视频）。
-class _FeedLoadingMorePage extends StatelessWidget {
-  const _FeedLoadingMorePage();
+/// 底部加载指示条：当前视频下方露出一小条区域显示「加载中…」，加载好后自动切下一条。
+class _BottomLoadIndicator extends StatelessWidget {
+  const _BottomLoadIndicator();
 
   @override
   Widget build(BuildContext context) {
-    return ColoredBox(
-      color: Colors.black,
-      child: SafeArea(
-        child: Align(
-          alignment: Alignment.bottomCenter,
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 44),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: const [
-                SizedBox(
-                  width: 28,
-                  height: 28,
-                  child: CircularProgressIndicator(strokeWidth: 2.6, color: Colors.white70),
-                ),
-                SizedBox(height: 12),
-                Text('加载中…', style: TextStyle(color: Colors.white70, fontSize: 13)),
-              ],
-            ),
+    return Container(
+      height: 120,
+      alignment: Alignment.bottomCenter,
+      padding: const EdgeInsets.only(bottom: 26),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: const [
+          SizedBox(
+            width: 20,
+            height: 20,
+            child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.white70),
           ),
-        ),
+          SizedBox(width: 10),
+          Text('加载中…', style: TextStyle(color: Colors.white70, fontSize: 13)),
+        ],
       ),
     );
   }
@@ -924,12 +973,17 @@ class _DanmakuOverlayState extends State<_DanmakuOverlay>
       _live.clear();
     }
     if (controller.paused) {
-      _clockMs = controller.position.inMilliseconds.toDouble();
-      _nextIndex = _indexForTime(items, _clockMs);
+      // 暂停时只跟随进度（seek 后重新对齐），不重置 _nextIndex，避免恢复时同一批弹幕集中重发。
+      final p = controller.position.inMilliseconds.toDouble();
+      if ((p - _clockMs).abs() > 500) {
+        _clockMs = p;
+        _nextIndex = _indexForTime(items, p);
+      }
       return;
     }
+    if (controller.buffering) return;
     final posMs = controller.position.inMilliseconds.toDouble();
-    if ((posMs - _clockMs).abs() > 500) {
+    if ((posMs - _clockMs).abs() > 400) {
       _clockMs = posMs;
       _nextIndex = _indexForTime(items, _clockMs);
     }
@@ -952,14 +1006,17 @@ class _DanmakuOverlayState extends State<_DanmakuOverlay>
         textDirection: TextDirection.ltr,
         maxLines: 1,
       )..layout();
-      final row = _pickRow(rows, width);
+      // 同行两条弹幕尾部至少留 3 个字宽的间距，避免挤在一起。
+      final row = _pickRow(rows, width, fontSize * 3);
       // 没有完全空出来的行就先不发，等下一帧，避免弹幕重叠。
       if (row < 0) break;
       _nextIndex++;
       final speed = width / 7.5 + fontSize * 2;
+      // 同一时刻多条弹幕横向错开进屏，不会排成一列。
+      final jitter = ((_nextIndex * 37) % 90).toDouble();
       _live.add(_LiveDanmaku(
         row: row,
-        x: width,
+        x: width + jitter,
         width: tp.width,
         speed: speed,
         painter: tp,
@@ -973,8 +1030,8 @@ class _DanmakuOverlayState extends State<_DanmakuOverlay>
     setState(() {});
   }
 
-  /// 返回一条尾部已经完全离开屏幕右侧（留 24px 间距）的行；没有就返回 -1，调用方延后发射。
-  int _pickRow(int rows, double width) {
+  /// 返回一条尾部已经离开屏幕右侧足够间距（gap）的行；没有就返回 -1，调用方延后发射。
+  int _pickRow(int rows, double width, double gap) {
     for (var r = 0; r < rows; r++) {
       var edge = 0.0;
       for (final l in _live) {
@@ -982,7 +1039,7 @@ class _DanmakuOverlayState extends State<_DanmakuOverlay>
         final e = l.x + l.width;
         if (e > edge) edge = e;
       }
-      if (edge < width - 24) return r;
+      if (edge < width - gap) return r;
     }
     return -1;
   }
@@ -998,7 +1055,7 @@ class _DanmakuOverlayState extends State<_DanmakuOverlay>
         if (!settings.danmakuEnabled) return const SizedBox.expand();
         // 让出状态栏和顶部标签栏（关注/推荐/搜索）的高度，弹幕不盖住它们。
         final top = MediaQuery.paddingOf(context).top + 54.0;
-        final rowHeight = settings.danmakuFontSize * 1.5;
+        final rowHeight = settings.danmakuFontSize * 1.95;
         return IgnorePointer(
           child: ClipRect(
             child: CustomPaint(
@@ -2535,7 +2592,24 @@ class _SettingsSheet extends StatelessWidget {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 12),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.refresh_rounded,
+                          color: Color(0xFFFF2C55)),
+                      title: const Text('换一批视频',
+                          style: TextStyle(color: Colors.white, fontSize: 14)),
+                      subtitle: const Text('重新拉取一批新的推荐视频',
+                          style: TextStyle(color: Colors.white38, fontSize: 11)),
+                      trailing: const Icon(Icons.chevron_right_rounded,
+                          color: Colors.white38),
+                      onTap: () {
+                        final nav = Navigator.of(context);
+                        nav.pop();
+                        controller.shuffleFeed();
+                      },
+                    ),
+                    const Divider(height: 20, color: Colors.white12),
                     const Text('画面显示',
                         style: TextStyle(color: Colors.white60, fontSize: 12)),
                     const SizedBox(height: 8),
@@ -4367,6 +4441,21 @@ class _SwitchSpeedPhysics extends PageScrollPhysics {
       durationMs: durationMs,
       parent: buildParent(ancestor),
     );
+  }
+
+  @override
+  double applyBoundaryConditions(ScrollMetrics position, double value) {
+    final max = position.maxScrollExtent;
+    const allow = 130.0;
+    // 末尾允许额外下拉一点露出底部「加载中」，最多 130px；松手后由下方吸附模拟回到当前页。
+    if (value > max) {
+      if (value > max + allow) return value - (max + allow);
+      return 0.0;
+    }
+    if (value < position.minScrollExtent) {
+      return value - position.minScrollExtent;
+    }
+    return 0.0;
   }
 
   @override
