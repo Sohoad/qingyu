@@ -63,8 +63,9 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
     final ok = await showDisclaimerDialog(context);
     if (ok == true) {
       await settings.acceptDisclaimer();
-      await AppStat.setAuthorized(true);
-      await AppStat.start();
+      final allowed = settings.analyticsEnabled;
+      await AppStat.setAuthorized(allowed);
+      if (allowed) await AppStat.start();
     }
   }
 
@@ -77,7 +78,13 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
   }
 
   void _onControllerChanged() {
-    if (mounted) _syncSystemUi();
+    if (!mounted) return;
+    _syncSystemUi();
+    // 统计授权跟随「已同意声明 && 设置里开启统计」；关闭后立即停用采集。
+    final s = _controller.settings;
+    final allowed = s.disclaimerAccepted && s.analyticsEnabled;
+    AppStat.setAuthorized(allowed);
+    if (allowed) AppStat.start();
   }
 
   @override
@@ -2439,8 +2446,13 @@ class _CommentsSheetState extends State<_CommentsSheet> {
     );
     if (!mounted) return;
     setState(() => _sending = false);
+    widget.controller.player.log(
+        'publishComment ok=$ok msg=${DouyinApi.lastActionMessage} replyId=${target?.cid ?? ''}');
     if (!ok) {
-      _toast('评论发送被拒（需要登录 Cookie / 互动安全凭据），内容未发送');
+      final why = DouyinApi.lastActionMessage.isEmpty
+          ? '需要登录 Cookie 或互动安全凭据（bd-ticket-guard）'
+          : DouyinApi.lastActionMessage;
+      _toast('评论发送失败：$why');
       return;
     }
     _input.clear();

@@ -11,7 +11,7 @@ import java.net.URLEncoder
 import java.util.concurrent.Executors
 
 /**
- * 抖音 Web 直连接口（与 myDV 同源）：公共参数 / Chrome 头部 / a_bogus / cookie 引导。
+ * 抖音 Web 直连接口（网页版接口）：公共参数 / Chrome 头部 / a_bogus / cookie 引导。
  */
 class DouyinClient(context: Context) {
 
@@ -585,7 +585,7 @@ class DouyinClient(context: Context) {
     ) {
         executor.execute {
             try {
-                // 按 myDV 的评论发布参数补齐：
+                // 按网页版评论发布参数补齐：
                 // params: app_name=aweme / enter_from=discover / previous_page=discover；
                 // body: reply_id, reply_to_reply_id, aweme_id, text, text_extra=[],
                 //       comment_send_celltime=0, comment_video_celltime=0；referer 用 discover?modal_id。
@@ -838,6 +838,6 @@ class DouyinClient(context: Context) {
     }
 
     companion object {
-        private const val TAG = "myDVDouyin"
+        private const val TAG = "qingyuDouyin"
     }
 }

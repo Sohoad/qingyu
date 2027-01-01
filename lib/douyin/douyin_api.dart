@@ -29,9 +29,9 @@ class CommentPage {
   final int total;
 }
 
-/// 抖音数据层（Kotlin 侧 mydv/douyin 通道）：Cookie 存取 + 推荐流。
+/// 抖音数据层（Kotlin 侧 qingyu/douyin 通道）：Cookie 存取 + 推荐流。
 class DouyinApi {
-  static const MethodChannel _channel = MethodChannel('mydv/douyin');
+  static const MethodChannel _channel = MethodChannel('qingyu/douyin');
 
   static Future<void> setCookie(String cookie) =>
       _channel.invokeMethod<void>('setCookie', {'cookie': cookie});
@@ -79,22 +79,33 @@ class DouyinApi {
     return parseFeedPage(raw ?? '');
   }
 
-  /// 诊断：启动时让原生层换几组参数各拉一次推荐流，比较横竖屏分布（logcat tag myDVDouyin）。
+  /// 诊断：启动时让原生层换几组参数各拉一次推荐流，比较横竖屏分布（logcat tag qingyuDouyin）。
   static Future<void> probeFeed(String awemeId) async {
     try {
       await _channel.invokeMethod<void>('probeFeed', {'awemeId': awemeId});
     } catch (_) {}
   }
 
+  /// 最近一次互动失败的原因（服务端 status_msg 或 status_code），用于提示与日志。
+  static String lastActionMessage = '';
+
   /// 互动接口是否成功：HTTP 200 有内容且 status_code == 0（或没有 status_code 字段）。
   static bool _interactionOk(String? raw) {
-    if (raw == null || raw.isEmpty) return false;
+    lastActionMessage = '';
+    if (raw == null || raw.isEmpty) {
+      lastActionMessage = '响应为空（可能被风控/缺登录态）';
+      return false;
+    }
     try {
       final d = jsonDecode(raw);
       if (d is! Map) return false;
       final sc = d['status_code'];
-      if (sc == null) return true;
-      return sc == 0;
+      if (sc == null || sc == 0) return true;
+      final sm = d['status_msg'];
+      lastActionMessage = (sm is String && sm.isNotEmpty)
+          ? sm
+          : 'status_code=$sc';
+      return false;
     } catch (_) {
       return false;
     }

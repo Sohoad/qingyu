@@ -477,6 +477,15 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
               _sectionTitle('系统界面'),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
+                title: const Text('匿名统计与崩溃分析',
+                    style: TextStyle(color: Colors.white, fontSize: 14)),
+                subtitle: const Text('第三方移动统计：仅设备型号、系统版本、崩溃日志等，可随时关闭',
+                    style: TextStyle(color: Colors.white38, fontSize: 11)),
+                value: s.analyticsEnabled,
+                onChanged: s.setAnalyticsEnabled,
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
                 title: const Text('播放时隐藏系统状态栏',
                     style: TextStyle(color: Colors.white, fontSize: 14)),
                 subtitle: const Text('播放中进入沉浸式，隐藏状态栏与导航栏',

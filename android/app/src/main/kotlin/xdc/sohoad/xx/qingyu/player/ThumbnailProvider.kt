@@ -35,7 +35,7 @@ class ThumbnailProvider {
                 val timeUs = positionMs.coerceAtLeast(0L) * 1000L
                 val raw = r.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 if (raw == null) {
-                    Log.w("myDVThumb", "null frame at ${positionMs}ms")
+                    Log.w("qingyuThumb", "null frame at ${positionMs}ms")
                     null
                 } else {
                     val w = maxWidth.coerceAtLeast(64).coerceAtMost(raw.width)
@@ -48,7 +48,7 @@ class ThumbnailProvider {
                     out.toByteArray()
                 }
             } catch (t: Throwable) {
-                Log.w("myDVThumb", "fetch failed: ${t.message}")
+                Log.w("qingyuThumb", "fetch failed: ${t.message}")
                 null
             }
             if (latest.get() != token) return@execute
@@ -65,7 +65,7 @@ class ThumbnailProvider {
             r.setDataSource(url, headers)
             cachedUrl = url
             cachedRetriever = r
-            Log.i("myDVThumb", "retriever ready ${url.take(70)}")
+            Log.i("qingyuThumb", "retriever ready ${url.take(70)}")
             return r
         }
     }

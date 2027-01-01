@@ -83,7 +83,8 @@ class SettingsController extends ChangeNotifier {
         _resumePosMs = _prefs.getInt(_resumePosKey) ?? 0,
         _hideBarsWhenPlaying = _prefs.getBool(_hideBarsKey) ?? true,
         _showBarsWhenPaused = _prefs.getBool(_showBarsKey) ?? true,
-        _landscapeRoundCorners = _prefs.getBool(_roundCornersKey) ?? true;
+        _landscapeRoundCorners = _prefs.getBool(_roundCornersKey) ?? true,
+        _analyticsEnabled = _prefs.getBool(_analyticsKey) ?? true;
 
   static const String _scaleKey = 'video_scale_mode';
   static const String _qualityKey = 'video_quality';
@@ -107,6 +108,7 @@ class SettingsController extends ChangeNotifier {
   static const String _hideBarsKey = 'hide_bars_when_playing';
   static const String _showBarsKey = 'show_bars_when_paused';
   static const String _roundCornersKey = 'landscape_round_corners';
+  static const String _analyticsKey = 'analytics_enabled';
 
   /// 默认播放倍率的常规档位（显示两位小数）。
   static const List<double> playbackSpeedOptions = <double>[
@@ -145,6 +147,7 @@ class SettingsController extends ChangeNotifier {
   bool _hideBarsWhenPlaying;
   bool _showBarsWhenPaused;
   bool _landscapeRoundCorners;
+  bool _analyticsEnabled;
 
   VideoScaleMode get scaleMode => _scaleMode;
   VideoQuality get quality => _quality;
@@ -208,6 +211,16 @@ class SettingsController extends ChangeNotifier {
     _landscapeRoundCorners = v;
     notifyListeners();
     await _prefs.setBool(_roundCornersKey, v);
+  }
+
+  /// 匿名统计与崩溃分析（百度移动统计）是否启用；默认开启，可随时关闭。
+  bool get analyticsEnabled => _analyticsEnabled;
+
+  Future<void> setAnalyticsEnabled(bool v) async {
+    if (v == _analyticsEnabled) return;
+    _analyticsEnabled = v;
+    notifyListeners();
+    await _prefs.setBool(_analyticsKey, v);
   }
 
   /// 上次播放的视频 id 与进度（关闭 App 再打开接着播）。

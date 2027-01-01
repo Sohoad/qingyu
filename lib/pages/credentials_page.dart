@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../douyin/douyin_api.dart';
 import '../widgets/top_toast.dart';
 
-/// 抖音网页版 Cookie 填写页（对应 myDV 的 Cookie 注入）。
+/// 抖音网页版登录页：扫码/验证码登录或手动粘贴 Cookie。
 class CredentialsPage extends StatefulWidget {
   const CredentialsPage({super.key});
 
@@ -121,7 +121,7 @@ class _CredentialsPageState extends State<CredentialsPage> {
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  '说明：与 myDV 一样，请求由 Kotlin 侧直连抖音网页版接口（a_bogus 由内置脚本计算）。互动安全凭据（ticket/ts_sign/私钥）用于点赞/评论等互动，后续再接。',
+                  '说明：请求由原生层直连抖音网页版接口（a_bogus 由内置脚本计算）。点赞/评论等互动接口还需要抖音的互动安全凭据（bd-ticket-guard），缺失时会被服务端拒绝；登录态只保存在本机，可随时清空。',
                   style: TextStyle(color: Colors.white38, fontSize: 11, height: 1.5),
                 ),
               ],

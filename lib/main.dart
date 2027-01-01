@@ -33,17 +33,17 @@ Future<void> main() async {
   player.attachEventStream();
   final controller = FeedController(player: player, settings: settings);
   // 百度统计：同意免责声明前只初始化不上报；同意后下次启动直接启用。
-  final consented = settings.disclaimerAccepted;
+  final consented = settings.disclaimerAccepted && settings.analyticsEnabled;
   AppStat.setAuthorized(consented);
   if (consented) AppStat.start();
   // 预拉网页版表情表（拉不到就自动退回系统 Emoji，不阻塞启动）。
   EmojiCatalog.instance.ensureLoaded();
 
-  runApp(MyDvApp(controller: controller));
+  runApp(QingyuApp(controller: controller));
 }
 
-class MyDvApp extends StatelessWidget {
-  const MyDvApp({super.key, required this.controller});
+class QingyuApp extends StatelessWidget {
+  const QingyuApp({super.key, required this.controller});
 
   final FeedController controller;
 

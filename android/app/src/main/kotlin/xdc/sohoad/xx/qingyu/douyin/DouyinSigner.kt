@@ -37,7 +37,7 @@ class DouyinSigner(context: Context) {
             wv.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     ready = true
-                    android.util.Log.i("myDVDouyin", "signer page finished")
+                    android.util.Log.i("qingyuDouyin", "signer page finished")
                     while (pending.isNotEmpty()) pending.removeFirst()(wv)
                 }
             }
@@ -74,7 +74,7 @@ class DouyinSigner(context: Context) {
     }
 
     private fun parseRaw(raw: String?): String {
-        android.util.Log.i("myDVDouyin", "signer raw len=${raw?.length ?: 0} head=${raw?.take(120)}")
+        android.util.Log.i("qingyuDouyin", "signer raw len=${raw?.length ?: 0} head=${raw?.take(120)}")
         if (raw == null || raw == "null") return ""
         return try {
             val first = JSONTokener(raw).nextValue()

@@ -64,7 +64,7 @@ class NativeVideoPlugin :
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "log" -> {
-                Log.i("myDVFeed", call.argument<String>("message") ?: "")
+                Log.i("qingyuFeed", call.argument<String>("message") ?: "")
                 result.success(null)
                 return
             }
@@ -83,7 +83,7 @@ class NativeVideoPlugin :
                     players[id] = player
                     result.success(mapOf("playerId" to id, "textureId" to player.textureId))
                 } catch (t: Throwable) {
-                    Log.e("myDVPlayer", "create failed: ${t.message}", t)
+                    Log.e("qingyuPlayer", "create failed: ${t.message}", t)
                     result.error("CREATE_FAILED", t.message ?: "创建播放器失败", null)
                 }
                 return
@@ -98,7 +98,7 @@ class NativeVideoPlugin :
                     intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                     appContext?.startActivity(intent)
                 } catch (t: Throwable) {
-                    Log.w("myDVFeed", "openUrl failed: ${t.message}")
+                    Log.w("qingyuFeed", "openUrl failed: ${t.message}")
                 }
                 result.success(null)
                 return
@@ -119,7 +119,7 @@ class NativeVideoPlugin :
                         try {
                             result.success(bytes)
                         } catch (t: Throwable) {
-                            Log.w("myDVThumb", "result failed: ${t.message}")
+                            Log.w("qingyuThumb", "result failed: ${t.message}")
                         }
                     }
                 }
@@ -131,7 +131,7 @@ class NativeVideoPlugin :
                 try {
                     player?.dispose()
                 } catch (t: Throwable) {
-                    Log.w("myDVPlayer", "dispose failed: ${t.message}")
+                    Log.w("qingyuPlayer", "dispose failed: ${t.message}")
                 }
                 result.success(null)
                 return
@@ -187,7 +187,7 @@ class NativeVideoPlugin :
     override fun onPlayerDisposed(playerId: Int) { players.remove(playerId) }
 
     companion object {
-        const val CHANNEL_METHODS = "mydv/player"
-        const val CHANNEL_EVENTS = "mydv/player_events"
+        const val CHANNEL_METHODS = "qingyu/player"
+        const val CHANNEL_EVENTS = "qingyu/player_events"
     }
 }

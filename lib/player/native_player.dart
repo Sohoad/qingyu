@@ -6,15 +6,15 @@ import 'package:flutter/services.dart';
 ///
 /// - 每个播放器由 `create()` 创建，返回 `{playerId, textureId}`；
 /// - 画面用 Flutter 的 `Texture(textureId: …)` 渲染，滚动/手势全部在 Flutter 渲染树里；
-/// - 方法通道：`mydv/player`（所有方法都带 playerId）；
-/// - 事件通道：`mydv/player_events`（status / position / error，带 playerId、textureId）。
+/// - 方法通道：`qingyu/player`（所有方法都带 playerId）；
+/// - 事件通道：`qingyu/player_events`（status / position / error，带 playerId、textureId）。
 class NativeVideoPlayer {
   NativeVideoPlayer._();
 
   static final NativeVideoPlayer instance = NativeVideoPlayer._();
 
-  static const MethodChannel _methods = MethodChannel('mydv/player');
-  static const EventChannel _eventsChannel = EventChannel('mydv/player_events');
+  static const MethodChannel _methods = MethodChannel('qingyu/player');
+  static const EventChannel _eventsChannel = EventChannel('qingyu/player_events');
 
   final StreamController<Map<String, Object?>> _events =
       StreamController<Map<String, Object?>>.broadcast();
@@ -125,7 +125,7 @@ class NativeVideoPlayer {
     }
   }
 
-  /// 原生 logcat 打点（tag myDVFeed），release 包也能看到。
+  /// 原生 logcat 打点（tag qingyuFeed），release 包也能看到。
   void log(String message) {
     _methods.invokeMethod<void>('log', {'message': message}).catchError((_) {});
   }

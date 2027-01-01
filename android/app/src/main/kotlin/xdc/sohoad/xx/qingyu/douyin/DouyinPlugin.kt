@@ -19,7 +19,7 @@ import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
-/** 抖音数据层桥：mydv/douyin（cookie 存取 + 推荐流拉取 + 网页登录）。 */
+/** 抖音数据层桥：qingyu/douyin（cookie 存取 + 推荐流拉取 + 网页登录）。 */
 class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware {
 
     private var channel: MethodChannel? = null
@@ -325,6 +325,6 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
     }
 
     companion object {
-        const val CHANNEL = "mydv/douyin"
+        const val CHANNEL = "qingyu/douyin"
     }
 }

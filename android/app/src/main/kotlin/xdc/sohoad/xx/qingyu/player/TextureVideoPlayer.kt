@@ -82,7 +82,7 @@ class TextureVideoPlayer(
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             val w = videoSize.width
             val h = videoSize.height
-            Log.i("myDVPlayer", "videoSize id=$playerId ${videoSize.width}x${videoSize.height}")
+            Log.i("qingyuPlayer", "videoSize id=$playerId ${videoSize.width}x${videoSize.height}")
             if (w > 0 && h > 0) {
                 videoWidth = w
                 videoHeight = h
@@ -93,7 +93,7 @@ class TextureVideoPlayer(
 
         override fun onPlayerError(error: PlaybackException) {
             Log.e(
-                "myDVPlayer",
+                "qingyuPlayer",
                 "player error id=$playerId code=${error.errorCodeName} msg=${error.message} cause=${error.cause}",
             )
             host.emitEvent(
@@ -121,7 +121,7 @@ class TextureVideoPlayer(
                 }
             })
         } catch (t: Throwable) {
-            Log.w("myDVPlayer", "setCallback failed: ${t.message}")
+            Log.w("qingyuPlayer", "setCallback failed: ${t.message}")
         }
         player.addListener(listener)
     }
@@ -140,7 +140,7 @@ class TextureVideoPlayer(
         player.setMediaItem(MediaItem.fromUri(url))
         player.prepare()
         player.playWhenReady = autoPlay
-        Log.i("myDVPlayer", "prepare id=$playerId autoPlay=$autoPlay size=${surfaceWidth}x${surfaceHeight} url=${url.take(80)}")
+        Log.i("qingyuPlayer", "prepare id=$playerId autoPlay=$autoPlay size=${surfaceWidth}x${surfaceHeight} url=${url.take(80)}")
     }
 
     fun play() {
@@ -160,7 +160,7 @@ class TextureVideoPlayer(
         try {
             player.setPlaybackSpeed(rate.coerceIn(0.25f, 4.0f))
         } catch (t: Throwable) {
-            Log.w("myDVPlayer", "setSpeed failed: ${t.message}")
+            Log.w("qingyuPlayer", "setSpeed failed: ${t.message}")
         }
     }
 
@@ -180,7 +180,7 @@ class TextureVideoPlayer(
         try {
             producer.setSize(sw, sh)
         } catch (t: Throwable) {
-            Log.w("myDVPlayer", "setSize failed: ${t.message}")
+            Log.w("qingyuPlayer", "setSize failed: ${t.message}")
         }
         attachSurface()
     }
@@ -198,7 +198,7 @@ class TextureVideoPlayer(
         val s = try {
             producer.surface
         } catch (t: Throwable) {
-            Log.w("myDVPlayer", "getSurface failed: ${t.message}")
+            Log.w("qingyuPlayer", "getSurface failed: ${t.message}")
             null
         } ?: return
         if (surface === s) return
@@ -263,12 +263,12 @@ class TextureVideoPlayer(
             player.clearVideoSurface()
             player.release()
         } catch (t: Throwable) {
-            Log.w("myDVPlayer", "release failed: ${t.message}")
+            Log.w("qingyuPlayer", "release failed: ${t.message}")
         }
         try {
             producer.release()
         } catch (t: Throwable) {
-            Log.w("myDVPlayer", "producer release failed: ${t.message}")
+            Log.w("qingyuPlayer", "producer release failed: ${t.message}")
         }
         surface = null
         host.onPlayerDisposed(playerId)
