@@ -22,6 +22,7 @@ import '../widgets/emoji_text.dart';
 import '../widgets/top_toast.dart';
 import 'feed_controller.dart';
 import 'feed_item.dart';
+import 'video_categories.dart';
 
 /// 抖音式竖屏视频流：每页一个原生播放器（当前页播放、相邻页预加载），竖向 PageView 平滑滑动。
 /// HUD（顶部标签/右侧按钮/文案/进度条/设置）只在暂停时构建。
@@ -1891,18 +1892,26 @@ class _TopBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final featured = controller.settings.feedTab == 'featured';
+    final s = controller.settings;
+    final tabs = <List<String>>[
+      const ['recommend', '推荐'],
+      if (!s.isFeedTabHidden('featured')) const ['featured', '精选'],
+      for (final c in VideoCategories.all)
+        if (!s.isFeedTabHidden(c.id)) [c.id, c.label],
+    ];
+    final active = controller.activeTab;
     return SizedBox(
       height: 46,
-      child: Center(
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _tabButton('推荐', !featured, () => controller.setFeedTab('recommend')),
-            const SizedBox(width: 26),
-            _tabButton('精选', featured, () => controller.setFeedTab('featured')),
-          ],
-        ),
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        itemCount: tabs.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 22),
+        itemBuilder: (context, i) {
+          final id = tabs[i][0];
+          final label = tabs[i][1];
+          return _tabButton(label, id == active, () => controller.setFeedTab(id));
+        },
       ),
     );
   }
@@ -2289,6 +2298,7 @@ class _SeekBarState extends State<_SeekBar> {
   bool _previewFailed = false;
   int _previewSeq = 0;
   int _lastPreviewMs = 0;
+  int _lastScrubMs = 0;
 
   @override
   void dispose() {
@@ -2304,6 +2314,14 @@ class _SeekBarState extends State<_SeekBar> {
   Duration _durationAt(double fraction) => Duration(
         milliseconds: (widget.duration.inMilliseconds * fraction).round(),
       );
+
+  /// 拖动进度条时同步让播放器实时 seek 到目标位置（像 PC 那样实时看到目标画面）。
+  void _scrubTo(double fraction) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastScrubMs < 110) return;
+    _lastScrubMs = now;
+    widget.onSeek(_durationAt(fraction));
+  }
 
   double _clamp01(double v) => v.clamp(0.0, 1.0);
 
@@ -2373,6 +2391,7 @@ class _SeekBarState extends State<_SeekBar> {
       final f = _clamp01(_startFraction + delta);
       setState(() => _dragFraction = f);
       _requestPreview(f);
+      _scrubTo(f);
       return;
     }
     if (!_dragging) {
@@ -2389,6 +2408,7 @@ class _SeekBarState extends State<_SeekBar> {
     final f = _clamp01(_startFraction + dx / _width);
     setState(() => _dragFraction = f);
     _requestPreview(f);
+    _scrubTo(f);
   }
 
   void _onUp(PointerEvent e) {

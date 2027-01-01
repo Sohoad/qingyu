@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../feed/feed_controller.dart';
+import '../feed/video_categories.dart';
 import '../feed/feed_page.dart' show LayoutEditorPage;
 import '../player/native_player.dart';
 import '../player/video_quality.dart';
@@ -516,6 +517,34 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
                   }
                 },
               ),
+              const Divider(height: 20, color: Colors.white12),
+              _sectionTitle('顶栏分类管理'),
+              _hint('点选要显示的分类 tab（推荐固定显示）；隐藏后顶栏不再出现，当前所在分类被隐藏会自动回到推荐流。'),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilterChip(
+                    label: const Text('精选', style: TextStyle(fontSize: 12)),
+                    selected: !s.isFeedTabHidden('featured'),
+                    onSelected: (v) async {
+                      await s.setFeedTabHidden('featured', !v);
+                      await _controller.onCategoryTabsChanged();
+                    },
+                  ),
+                  for (final c in VideoCategories.all)
+                    FilterChip(
+                      label: Text(c.label, style: const TextStyle(fontSize: 12)),
+                      selected: !s.isFeedTabHidden(c.id),
+                      onSelected: (v) async {
+                        await s.setFeedTabHidden(c.id, !v);
+                        await _controller.onCategoryTabsChanged();
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
               const Divider(height: 20, color: Colors.white12),
               _sectionTitle('长按分区（3 × 3）'),
               _hint('把竖屏画面分成 9 块，长按某一块执行它绑定的功能；点下面的格子可以改绑。'),

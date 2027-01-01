@@ -84,7 +84,12 @@ class SettingsController extends ChangeNotifier {
         _hideBarsWhenPlaying = _prefs.getBool(_hideBarsKey) ?? true,
         _showBarsWhenPaused = _prefs.getBool(_showBarsKey) ?? true,
         _miniPlayerEnabled = _prefs.getBool(_miniPlayerKey) ?? false,
-        _feedTab = _prefs.getString(_feedTabKey) ?? 'recommend';
+        _feedTab = _prefs.getString(_feedTabKey) ?? 'recommend',
+        _hiddenFeedTabs = (_prefs.getString(_hiddenFeedTabsKey) ?? '')
+            .split(',')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toSet();
 
   static const String _scaleKey = 'video_scale_mode';
   static const String _qualityKey = 'video_quality';
@@ -109,6 +114,7 @@ class SettingsController extends ChangeNotifier {
   static const String _showBarsKey = 'show_bars_when_paused';
   static const String _miniPlayerKey = 'mini_player_enabled';
   static const String _feedTabKey = 'feed_tab_v1';
+  static const String _hiddenFeedTabsKey = 'hidden_feed_tabs_v1';
 
   /// 默认播放倍率的常规档位（显示两位小数）。
   static const List<double> playbackSpeedOptions = <double>[
@@ -148,6 +154,7 @@ class SettingsController extends ChangeNotifier {
   bool _showBarsWhenPaused;
   bool _miniPlayerEnabled;
   String _feedTab;
+  Set<String> _hiddenFeedTabs;
 
   VideoScaleMode get scaleMode => _scaleMode;
   VideoQuality get quality => _quality;
@@ -203,15 +210,26 @@ class SettingsController extends ChangeNotifier {
     await _prefs.setBool(_showBarsKey, v);
   }
 
-  /// 顶栏分区：recommend（推荐，竖屏为主）/ featured（精选，混合列表）。
-  String get feedTab => _feedTab == 'featured' ? 'featured' : 'recommend';
+  /// 顶栏分区：recommend（推荐）/ featured（精选）/ 各内容分类 id（如 beauty、science…）。
+  String get feedTab => _feedTab.isEmpty ? 'recommend' : _feedTab;
 
   Future<void> setFeedTab(String v) async {
-    final tab = v == 'featured' ? 'featured' : 'recommend';
+    final tab = v.trim().isEmpty ? 'recommend' : v.trim();
     if (tab == _feedTab) return;
     _feedTab = tab;
     notifyListeners();
     await _prefs.setString(_feedTabKey, tab);
+  }
+
+  /// 顶栏分类 tab 隐藏管理：隐藏后顶栏不再显示该分类（推荐固定显示）。
+  Set<String> get hiddenFeedTabs => _hiddenFeedTabs;
+  bool isFeedTabHidden(String id) => _hiddenFeedTabs.contains(id);
+
+  Future<void> setFeedTabHidden(String id, bool hidden) async {
+    final changed = hidden ? _hiddenFeedTabs.add(id) : _hiddenFeedTabs.remove(id);
+    if (!changed) return;
+    notifyListeners();
+    await _prefs.setString(_hiddenFeedTabsKey, _hiddenFeedTabs.join(','));
   }
 
   /// 后台悬浮小窗播放（切到后台用系统悬浮窗继续播放，需悬浮窗权限）。

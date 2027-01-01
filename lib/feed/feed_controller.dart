@@ -9,6 +9,7 @@ import '../player/video_scale_mode.dart';
 import '../settings/settings_controller.dart';
 import 'feed_item.dart';
 import 'sample_feed.dart';
+import 'video_categories.dart';
 
 /// 每个页面一个原生播放器句柄（ExoPlayer 渲染到 Flutter 外部纹理）。
 class _PlayerHandle {
@@ -73,6 +74,7 @@ class FeedController extends ChangeNotifier {
   VideoQuality _autoChosen = VideoQuality.p1080;
   Timer? _autoQualityTimer;
   bool _autoSwitchInFlight = false;
+  int _lowBandwidthTicks = 0;
   double _commentInset = 0;
   bool _commentsOpen = false;
   final Map<String, List<DanmakuItem>> _danmaku = <String, List<DanmakuItem>>{};
@@ -82,6 +84,7 @@ class FeedController extends ChangeNotifier {
   double _tempSpeed = 0;
   bool _loggedIn = false;
   int _galleryIndex = 0;
+  String _activeTab = 'recommend';
   _PlayerHandle? _galleryAudio;
   int _skipOverride = -1;
   bool _skipResumeOnce = false;
@@ -250,13 +253,22 @@ class FeedController extends ChangeNotifier {
   Future<void> _autoQualityTick() async {
     if (!_hasFeed || settings.quality != VideoQuality.auto) return;
     if (settings.autoMaxQuality || _paused || _error != null) return;
-    if (_autoSwitchInFlight) return;
+    if (_autoSwitchInFlight || _buffering) return;
     final bps = await player.getBandwidthEstimate();
     if (bps <= 0) return;
     final target = bps >= 2500000
         ? VideoQuality.p1080
         : (bps >= 1200000 ? VideoQuality.p720 : VideoQuality.p540);
-    if (target == _autoChosen) return;
+    if (target == _autoChosen) {
+      _lowBandwidthTicks = 0;
+      return;
+    }
+    // 降档要连续 3 次（约 9 秒）测得低带宽才执行，避免瞬时波动来回重载同一视频造成卡顿。
+    if (target.index > _autoChosen.index) {
+      _lowBandwidthTicks++;
+      if (_lowBandwidthTicks < 3) return;
+    }
+    _lowBandwidthTicks = 0;
     _autoChosen = target;
     player.log('auto quality bps=$bps -> ${target.id}');
     await _reloadCurrentForQuality();
@@ -393,8 +405,31 @@ class FeedController extends ChangeNotifier {
   }
 
   /// 顶栏切换「推荐 / 精选」：重置列表并重新拉流（当前 tab 会持久化，重启后恢复）。
+  /// 当前生效的顶栏 tab：被隐藏或未知分类回落到推荐。
+  String get activeTab {
+    final t = settings.feedTab;
+    if (t == 'recommend') return t;
+    if (t == 'featured') return settings.isFeedTabHidden('featured') ? 'recommend' : t;
+    if (VideoCategories.byId(t) != null && !settings.isFeedTabHidden(t)) return t;
+    return 'recommend';
+  }
+
+  /// 设置里隐藏/显示了顶栏分类后调用：若当前 tab 失效则重新加载，否则只刷新界面。
+  Future<void> onCategoryTabsChanged() async {
+    final next = activeTab;
+    notifyListeners();
+    if (next == _activeTab) return;
+    player.log('active tab changed -> $next (reload)');
+    _generation++;
+    _disposeAllPlayers();
+    _items = const <FeedItem>[];
+    _index = 0;
+    _hasFeed = false;
+    await reloadFeed();
+  }
+
   Future<void> setFeedTab(String tab) async {
-    final next = tab == 'featured' ? 'featured' : 'recommend';
+    final next = tab.trim().isEmpty ? 'recommend' : tab.trim();
     if (next == settings.feedTab) return;
     await settings.setFeedTab(next);
     player.log('feed tab -> $next');
@@ -426,22 +461,8 @@ class FeedController extends ChangeNotifier {
 
   int _lastSkippedLow = 0;
 
-  /// 美女/颜值类偏好关键词：推荐 tab 的“对推”按这些关键词加权排序。
-  static const List<String> _beautyKeywords = <String>[
-    '美女', '小姐姐', '颜值', '好看', '性感', '御姐', '甜妹', '纯欲', '女神',
-    '穿搭', '街拍', '写真', '模特', '丝袜', '美腿', '大长腿', '舞蹈', '热舞',
-    '翻跳', '韩舞', 'jk', '汉服', '旗袍', '身材', '妆容', '美妆', '仙女',
-    '甜美', '可爱', '公主', 'plmm', '高颜值', '氛围感',
-  ];
-
-  int _beautyScore(FeedItem item) {
-    final text = '\${item.caption} \${item.author} \${item.music}'.toLowerCase();
-    var score = 0;
-    for (final k in _beautyKeywords) {
-      if (text.contains(k)) score++;
-    }
-    return score;
-  }
+  /// 美女/颜值类偏好加权（推荐 tab 排序用，词表在 VideoCategories）。
+  int _beautyScore(FeedItem item) => VideoCategories.beautyScore(item);
 
   /// 推荐流低质过滤：只剔除文案明显带 AI 生成 / 短剧标记的内容（账号流里点赞数普遍偏低，不再按点赞卡）。
   bool _isLowQualityItem(FeedItem item) {
@@ -486,11 +507,16 @@ class FeedController extends ChangeNotifier {
       // 推荐流 /tab/feed 的 refresh_index 从 1 顺序递增（跳页靠 skipPages 消耗前面的批次）。
       final baseRefresh = 1;
       var skipped = 0;
-      // 推荐 tab 以竖屏为主（每批最多留 1 条横屏）；精选 tab 不过滤方向（沿用原列表逻辑）。
-      final recommendTab = settings.feedTab != 'featured';
+      final tab = activeTab;
+      _activeTab = tab;
+      // 推荐 tab 以竖屏为主（每批最多留 1 条横屏）；精选不过滤方向；分类 tab 按关键词自动归类过滤。
+      final recommendTab = tab == 'recommend';
+      final featuredTab = tab == 'featured';
+      final categoryTab = (recommendTab || featuredTab) ? null : tab;
+      final maxPages = categoryTab != null ? 18 : 8 + skipPages;
       var landscapeKept = 0;
-      // 多翻几页攒够高赞视频（低赞/AI 在循环里过滤），再按点赞从高到低排序。
-      while (pages < 8 + skipPages && collected.length < 8 && hasMore) {
+      // 多翻几页攒够视频（AI/短剧在循环里过滤；分类 tab 再过滤关键词）。
+      while (pages < maxPages && collected.length < 8 && hasMore) {
         final page = await DouyinApi.fetchFeed(
           count: 20,
           refreshIndex: baseRefresh + pages,
@@ -514,6 +540,9 @@ class FeedController extends ChangeNotifier {
             _lastSkippedLow++;
             continue;
           }
+          if (categoryTab != null && !VideoCategories.matches(item, categoryTab)) {
+            continue;
+          }
           if (recommendTab && item.width > item.height) {
             if (landscapeKept >= 1) continue;
             landscapeKept++;
@@ -522,18 +551,23 @@ class FeedController extends ChangeNotifier {
         }
       }
       player.log(
-          'reload tab=${settings.feedTab} pages=$pages skipped=$skipped skipPages=$skipPages collected=${collected.length} beauty=${collected.where((e) => _beautyScore(e) > 0).length} watched=${watched.length}');
+          'reload tab=$tab pages=$pages skipped=$skipped skipPages=$skipPages collected=${collected.length} beauty=${collected.where((e) => _beautyScore(e) > 0).length} watched=${watched.length}');
       var needBackfill = false;
       if (collected.isEmpty) {
         // 先降级显示第一页（保证有内容），后台继续翻页找没看过的。
-        collected.addAll(firstPage);
+        if (categoryTab != null) {
+          collected.addAll(firstPage.where((e) => VideoCategories.matches(e, categoryTab)));
+        } else {
+          collected.addAll(firstPage);
+        }
         needBackfill = true;
       }
       if (collected.isEmpty) {
-        throw StateError('接口返回空的视频列表（可能需要填写抖音网页版 Cookie）');
+        throw StateError(
+            '「${VideoCategories.byId(tab)?.label ?? tab}」暂时没有拉到视频，请稍后重试或换一批。');
       }
       if (!needBackfill && collected.length > 1) {
-        // 推荐 tab：美女/颜值类加权优先，其次竖屏优先，再按点赞从高到低。
+        // 推荐 tab：美女/颜值类加权优先；各 tab 都竖屏优先，再按点赞从高到低。
         collected.sort((a, b) {
           if (recommendTab) {
             final ab = _beautyScore(a);
@@ -549,7 +583,7 @@ class FeedController extends ChangeNotifier {
       // 上次退出时的视频：找到它放第一位并记下进度，_applyFeed 里恢复 seek。
       final rId = settings.resumeId;
       final rPos = settings.resumePosMs;
-      if (!needBackfill && !_skipResumeOnce && rId.isNotEmpty && rPos > 1000) {
+      if (!needBackfill && !_skipResumeOnce && categoryTab == null && rId.isNotEmpty && rPos > 1000) {
         FeedItem? target;
         for (final it in collected) {
           if (it.id == rId) {
@@ -681,14 +715,22 @@ class FeedController extends ChangeNotifier {
       _feedHasMore = page.hasMore;
       unawaited(settings.setFeedCursor(_feedCursor));
       final fresh = <FeedItem>[];
-      final recommendTab = settings.feedTab != 'featured';
+      final tab = activeTab;
+      _activeTab = tab;
+      final recommendTab = tab == 'recommend';
+      final featuredTab = tab == 'featured';
+      final categoryTab = (recommendTab || featuredTab) ? null : tab;
+      final maxRetries = categoryTab != null ? 8 : 4;
       for (final item in page.items) {
         if (!_seenIds.add(item.id)) continue;
         if (_isLowQualityItem(item)) {
           _lastSkippedLow++;
           continue;
         }
-        // 推荐 tab 后续页也只收竖屏；精选 tab 不过滤方向。
+        if (categoryTab != null && !VideoCategories.matches(item, categoryTab)) {
+          continue;
+        }
+        // 推荐 tab 后续页也只收竖屏；精选/分类 tab 不过滤方向。
         if (recommendTab && item.width > item.height) continue;
         fresh.add(item);
       }
@@ -706,11 +748,11 @@ class FeedController extends ChangeNotifier {
           await _loadMore(retries: 0, chain: chain + 1);
           return;
         }
-      } else if (_feedHasMore && retries < 4) {
+      } else if (_feedHasMore && retries < maxRetries) {
         _loadingMore = false;
         await _loadMore(retries: retries + 1);
         return;
-      } else if (_feedHasMore && chain == 0 && retries >= 4) {
+      } else if (_feedHasMore && chain == 0 && retries >= maxRetries) {
         // 游标翻到尽头全是重复/空页：换一批新视频重新开始。
         player.log('loadMore exhausted -> shuffle');
         recycle = true;

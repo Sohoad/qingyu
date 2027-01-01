@@ -68,8 +68,9 @@ class TextureVideoPlayer(
         .setEnableDecoderFallback(true)
         .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
+    // 起播/重缓冲等待从 3s/6s 降到 1s/1.5s：有一点数据就立刻续播，避免“卡一下等几秒”。
     private val loadControl = DefaultLoadControl.Builder()
-        .setBufferDurationsMs(20000, 80000, 3000, 6000)
+        .setBufferDurationsMs(12000, 40000, 1000, 1500)
         .setPrioritizeTimeOverSizeThresholds(true)
         .build()
 

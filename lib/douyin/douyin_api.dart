@@ -643,19 +643,26 @@ class DouyinApi {
     return <String, dynamic>{};
   }
 
-  /// 优先用 www.douyin.com/aweme/v1/play/ 这个“播放入口”URL（会 302 到可用 CDN），
-  /// 没有时再退回 url_list 第一个。
+  /// 优先用 CDN 直链（支持 Range、无 302 跳转，起播和拖动更快），
+  /// 没有直链再退回 /aweme/v1/play 播放入口，最后才用列表第一个。
   static String _pickPlayUrl(Object? addr) {
     if (addr is! Map) return '';
     final list = addr['url_list'];
     if (list is! List) return '';
+    String? direct;
+    String? play;
     String? first;
     for (final u in list) {
       if (u is! String || u.isEmpty) continue;
       first ??= u;
-      if (u.contains('/aweme/v1/play')) return u;
+      if (!u.startsWith('http')) continue;
+      if (u.contains('/aweme/v1/play')) {
+        play ??= u;
+      } else {
+        direct ??= u;
+      }
     }
-    return first ?? '';
+    return direct ?? play ?? first ?? '';
   }
 
   static String _firstUrl(Object? addr) {
