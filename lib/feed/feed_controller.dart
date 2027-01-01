@@ -862,7 +862,7 @@ class FeedController extends ChangeNotifier {
       player.log('history size=${settings.history.length}');
     }));
     // 预缓存后面 6 条，数据不够就立刻再拉。
-    if (_items.length - _index < 9) unawaited(_loadMore());
+    if (_items.length - _index < 12) unawaited(_loadMore());
   }
 
   /// 实时分页：follow/feed 用 cursor 翻页；按 aweme_id 全局去重（刷过的绝不重复出现）；
@@ -873,49 +873,81 @@ class FeedController extends ChangeNotifier {
     final gen = _generation;
     var recycle = false;
     try {
-      _refreshIndex++;
-      final page = await DouyinApi.fetchFeed(
-        count: 20,
-        refreshIndex: _refreshIndex,
-        cursor: _feedCursor,
-        watchIds: List<String>.from(_recentPlayed),
-        likeIds: _likedIds.take(10).toList(),
-      );
-      if (gen != _generation) return;
-      final cursorChanged = page.cursor != _feedCursor;
-      _feedCursor = page.cursor;
-      _feedHasMore = page.hasMore;
-      unawaited(settings.setFeedCursor(_feedCursor));
-      final fresh = <FeedItem>[];
       final tab = activeTab;
       _activeTab = tab;
       final recommendTab = tab == 'recommend';
       final featuredTab = tab == 'featured';
       final categoryTab = (recommendTab || featuredTab) ? null : tab;
       final maxRetries = categoryTab != null ? 8 : 4;
-      for (final item in page.items) {
-        if (!_seenIds.add(item.id)) continue;
-        if (_isLowQualityItem(item)) {
-          _lastSkippedLow++;
-          continue;
+      // 推荐每次拉 1 页；分类 tab 一次并行 4 页（每页只回约 5 条，命中少，串行会非常慢）。
+      final batchSize = categoryTab != null ? 4 : 1;
+      final List<FeedPage?> pages = [];
+      final startRefresh = _refreshIndex + 1;
+      if (batchSize == 1) {
+        final page = await DouyinApi.fetchFeed(
+          count: 20,
+          refreshIndex: startRefresh,
+          cursor: _feedCursor,
+          watchIds: List<String>.from(_recentPlayed),
+          likeIds: _likedIds.take(10).toList(),
+        );
+        pages.add(page);
+        _refreshIndex = startRefresh;
+        _feedCursor = page.cursor;
+        _feedHasMore = page.hasMore;
+        unawaited(settings.setFeedCursor(_feedCursor));
+      } else {
+        final results = await Future.wait(List.generate(batchSize, (k) {
+          return DouyinApi.fetchFeed(
+            count: 20,
+            refreshIndex: startRefresh + k,
+            cursor: _feedCursor,
+            watchIds: List<String>.from(_recentPlayed),
+            likeIds: _likedIds.take(10).toList(),
+          ).then<FeedPage?>((v) => v, onError: (_) => null);
+        }));
+        pages.addAll(results);
+        _refreshIndex = startRefresh + batchSize - 1;
+        var lastCursor = _feedCursor;
+        var anyMore = false;
+        for (final p in results) {
+          if (p == null) continue;
+          if (p.cursor.isNotEmpty) lastCursor = p.cursor;
+          if (p.hasMore) anyMore = true;
         }
-        if (categoryTab != null && !VideoCategories.matches(item, categoryTab)) {
-          continue;
+        _feedCursor = lastCursor;
+        _feedHasMore = anyMore;
+      }
+      if (gen != _generation) return;
+      final fresh = <FeedItem>[];
+      var gotCount = 0;
+      for (final page in pages) {
+        if (page == null) continue;
+        gotCount += page.items.length;
+        for (final item in page.items) {
+          if (!_seenIds.add(item.id)) continue;
+          if (_isLowQualityItem(item)) {
+            _lastSkippedLow++;
+            continue;
+          }
+          if (categoryTab != null && !VideoCategories.matches(item, categoryTab)) {
+            continue;
+          }
+          // 推荐 tab 后续页也只收竖屏；精选/分类 tab 不过滤方向。
+          if (recommendTab && item.width > item.height) continue;
+          fresh.add(item);
         }
-        // 推荐 tab 后续页也只收竖屏；精选/分类 tab 不过滤方向。
-        if (recommendTab && item.width > item.height) continue;
-        fresh.add(item);
       }
       player.log(
-        'loadMore idx=$_refreshIndex got=${page.items.length} fresh=${fresh.length} '
-        'total=${_items.length + fresh.length} cursor=$_feedCursor cursorChanged=$cursorChanged '
-        'hasMore=$_feedHasMore dims=${fresh.take(8).map((e) => '${e.width}x${e.height}').join(',')}',
+        'loadMore idx=$_refreshIndex pages=$batchSize got=$gotCount fresh=${fresh.length} '
+        'total=${_items.length + fresh.length} hasMore=$_feedHasMore '
+        'dims=${fresh.take(8).map((e) => '${e.width}x${e.height}').join(',')}',
       );
       if (fresh.isNotEmpty) {
         _items = List<FeedItem>.unmodifiable([..._items, ...fresh]);
         notifyListeners();
         await _syncWindow(playCurrent: false);
-        if (chain < 6 && _items.length - _index < 9) {
+        if (chain < 6 && _items.length - _index < 10) {
           _loadingMore = false;
           await _loadMore(retries: 0, chain: chain + 1);
           return;
@@ -990,7 +1022,7 @@ class FeedController extends ChangeNotifier {
     if (!_hasFeed || _items.isEmpty) return;
     final gen = _generation;
     final window = <int>{};
-    for (var i = _index - 1; i <= _index + 6; i++) {
+    for (var i = _index - 1; i <= _index + 8; i++) {
       if (i >= 0 && i < _items.length) window.add(i);
     }
     final stale = _players.keys.where((k) => !window.contains(k)).toList();
@@ -1147,7 +1179,7 @@ class FeedController extends ChangeNotifier {
     unawaited(settings.addHistory(current));
     _trimHistory();
     // 后面不足 6 条就继续拉实时流。
-    if (_index >= _items.length - 8) {
+    if (_index >= _items.length - 10) {
       unawaited(_loadMore());
     }
   }

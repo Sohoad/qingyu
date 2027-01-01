@@ -645,6 +645,8 @@ class _FrostedPanel extends StatelessWidget {
       borderRadius: radius,
       child: Stack(
         children: [
+          // 不透明深色底：模糊/视频纹理边缘取样不到时也不会透出后面的视频（两侧不再透明）。
+          const Positioned.fill(child: ColoredBox(color: Color(0xFF14161C))),
           Positioned.fill(
             child: controller != null
                 ? AmbientBackdrop(
@@ -3589,9 +3591,10 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                   ],
                 ),
                 const SizedBox(height: 4),
-                EmojiText(c.text,
-                    style: const TextStyle(
-                        color: Colors.white, fontSize: 14, height: 1.35)),
+                if (c.text.isNotEmpty)
+                  EmojiText(c.text,
+                      style: const TextStyle(
+                          color: Colors.white, fontSize: 14, height: 1.35)),
                 if (c.images.isNotEmpty) _commentImages(c.images),
                 const SizedBox(height: 6),
                 Row(
@@ -3751,9 +3754,10 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                     ],
                   ),
                   const SizedBox(height: 3),
-                  EmojiText(r.text,
-                      style: const TextStyle(
-                          color: Colors.white, fontSize: 13, height: 1.35)),
+                  if (r.text.isNotEmpty)
+                    EmojiText(r.text,
+                        style: const TextStyle(
+                            color: Colors.white, fontSize: 13, height: 1.35)),
                   if (r.images.isNotEmpty) _commentImages(r.images),
                   const SizedBox(height: 5),
                   Row(
@@ -3948,6 +3952,11 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                 width: 84,
                 height: 84,
                 fit: BoxFit.cover,
+                headers: const {
+                  'Referer': 'https://www.douyin.com/',
+                  'User-Agent':
+                      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36',
+                },
                 errorBuilder: (_, _, _) => Container(
                   width: 84,
                   height: 84,

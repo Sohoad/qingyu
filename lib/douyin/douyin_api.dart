@@ -282,8 +282,17 @@ class DouyinApi {
   static FeedComment? _parseCommentEntry(Map<String, dynamic> m) {
     final user = _map(m['user']);
     // 保留原始 [表情] 记号，渲染时按表情表显示贴纸 / 回退 Emoji。
-    final text = '${m['text'] ?? ''}'.trim();
-    if (text.isEmpty) return null;
+    var text = '${m['text'] ?? ''}'.trim();
+    final images = _commentImages(m);
+    final sticker = _commentStickerUrl(m);
+    // 纯表情包评论：文本只是 [xxx] 占位且有 sticker，替换成 sticker 图片显示。
+    if (sticker.isNotEmpty && RegExp(r'^\[[^\[\]]+\]$').hasMatch(text)) {
+      text = '';
+    }
+    final allImages = <String>[...images];
+    if (sticker.isNotEmpty && !allImages.contains(sticker)) allImages.add(sticker);
+    // 纯图片/纯表情包评论可能没有文字，不能因此丢弃。
+    if (text.isEmpty && allImages.isEmpty) return null;
     return FeedComment(
       name: '${user['nickname'] ?? '用户'}',
       text: text,
@@ -294,8 +303,40 @@ class DouyinApi {
       createTime: _intOf(m['create_time']),
       ipLabel: _commentIpLabel(m),
       isAuthor: m['is_author'] == 1 || m['is_author'] == true,
-      images: _commentImages(m),
+      images: allImages,
     );
+  }
+
+  /// 单张评论图片的 URL：抖音结构为 { origin_url/medium_url/thumb_url/crop_url/download_url: { url_list: [...] } }。
+  static String _commentImageUrlOf(Map e) {
+    for (final k in ['origin_url', 'medium_url', 'thumb_url', 'crop_url', 'download_url']) {
+      final u = _firstUrl(e[k]);
+      if (u.isNotEmpty) return u;
+    }
+    return _firstUrl(e);
+  }
+
+  /// 评论表情包：sticker.static_url / animate_url，或 text_extra[].image_url。
+  static String _commentStickerUrl(Map m) {
+    final st = m['sticker'];
+    if (st is Map) {
+      for (final k in ['animate_url', 'static_url', 'url']) {
+        final u = _firstUrl(st[k]);
+        if (u.isNotEmpty) return u;
+      }
+      final u = _firstUrl(st);
+      if (u.isNotEmpty) return u;
+    }
+    final te = m['text_extra'];
+    if (te is List) {
+      for (final e in te) {
+        if (e is Map) {
+          final u = _firstUrl(e['image_url']);
+          if (u.isNotEmpty) return u;
+        }
+      }
+    }
+    return '';
   }
 
   /// 评论的 IP 归属地：不同接口字段名不完全一样，能取到哪个用哪个，取不到就空串。
@@ -309,21 +350,20 @@ class DouyinApi {
 
   static bool _loggedCommentImages = false;
 
-  /// 评论图片：image_list / images / image_list_v2 里的第一张可用地址。
+  /// 评论图片：image_list / images / image_list_v2 里的图片（origin_url/medium_url/thumb_url… 多级 url_list 结构）。
   static List<String> _commentImages(Map m) {
     final out = <String>[];
     for (final k in ['image_list', 'images', 'image_list_v2', 'comment_image']) {
       final v = m[k];
       if (v is! List) continue;
       for (final e in v) {
+        String u = '';
         if (e is String && e.startsWith('http')) {
-          out.add(e);
-          continue;
+          u = e;
+        } else if (e is Map) {
+          u = _commentImageUrlOf(e);
         }
-        if (e is Map) {
-          final u = _firstUrl(e);
-          if (u.isNotEmpty) out.add(u);
-        }
+        if (u.isNotEmpty && !out.contains(u)) out.add(u);
       }
     }
     if (out.isNotEmpty && !_loggedCommentImages) {

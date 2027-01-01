@@ -36,14 +36,19 @@ class AmbientBackdrop extends StatelessWidget {
             fit: StackFit.expand,
             children: [
               ImageFiltered(
-                imageFilter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-                child: FittedBox(
+                imageFilter: ui.ImageFilter.blur(
+                    sigmaX: blur, sigmaY: blur, tileMode: ui.TileMode.clamp),
+                // 放大 1.3 倍再模糊：模糊边缘落在面板外被裁剪，四周不会因为取样不足变透明。
+                child: Transform.scale(
+                  scale: 1.3,
+                  child: FittedBox(
                   fit: BoxFit.cover,
                   alignment: alignment,
-                  child: SizedBox(
-                    width: aspect,
-                    height: 1,
-                    child: Texture(textureId: textureId),
+                    child: SizedBox(
+                      width: aspect,
+                      height: 1,
+                      child: Texture(textureId: textureId),
+                    ),
                   ),
                 ),
               ),
