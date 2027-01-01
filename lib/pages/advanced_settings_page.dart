@@ -321,6 +321,79 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
                 onChanged: _controller.setAutoMaxQuality,
               ),
               const Divider(height: 20, color: Colors.white12),
+              _sectionTitle('播放节点（CDN 测速优选）'),
+              Text(
+                '当前节点：${s.preferredNode.isEmpty ? '未测速（使用视频原始节点）' : s.preferredNode}',
+                style: const TextStyle(color: Colors.white70, fontSize: 12),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    onPressed: () async {
+                      showTopToast(context, '节点测速中，请稍候…');
+                      await _controller.runNodeSpeedTest(manual: true);
+                      if (!mounted) return;
+                      final node = _settings.preferredNode;
+                      showTopToast(context, '测速完成，当前节点：${node.isEmpty ? '保持原始' : node}');
+                    },
+                    icon: const Icon(Icons.speed_rounded, size: 16),
+                    label: const Text('节点测速'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _controller.setAutoNodePreferred(),
+                    icon: const Icon(Icons.star_rounded, size: 16),
+                    label: const Text('自动优选（推荐）'),
+                  ),
+                ],
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('启动时自动测速选最快节点',
+                    style: TextStyle(color: Colors.white, fontSize: 14)),
+                subtitle: const Text('每次启动用真实视频地址测各 CDN 节点，自动选最快的一个',
+                    style: TextStyle(color: Colors.white38, fontSize: 11)),
+                value: s.nodeAutoSelect,
+                onChanged: (v) async {
+                  if (v) {
+                    await _controller.setAutoNodePreferred();
+                  } else {
+                    await _settings.setNodeAutoSelect(false);
+                  }
+                },
+              ),
+              if (s.nodeResults.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('自动优选', style: TextStyle(fontSize: 11)),
+                      selected: s.nodeAutoSelect,
+                      onSelected: (_) => _controller.setAutoNodePreferred(),
+                    ),
+                    for (final e in s.nodeResults.take(12))
+                      ChoiceChip(
+                        label: Text(
+                          '${e['host']}  ${e['ok'] == true ? '${e['ms']}ms' : '失败'}',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        selected: !s.nodeAutoSelect &&
+                            s.preferredNode == '${e['host']}',
+                        onSelected: (_) {
+                          if (e['ok'] == true) {
+                            _controller.selectNode('${e['host']}');
+                          }
+                        },
+                      ),
+                  ],
+                ),
+              ],
+              _hint('测速 = 用当前视频地址替换 CDN 节点实测耗时（可用优先、耗时越短越快）；自动优选会用最快可用节点，也可手动点选某个节点。'),
+              const Divider(height: 20, color: Colors.white12),
               _sectionTitle('上下切换速度'),
               Row(
                 children: [

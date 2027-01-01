@@ -511,6 +511,7 @@ class DouyinApi {
       location: location,
       images: images,
       musicUrl: _pickPlayUrl(music['play_url']),
+      playUrls: _playUrlList(video['play_addr']),
       width: _intOf(video['width']),
       height: _intOf(video['height']),
     );
@@ -663,6 +664,20 @@ class DouyinApi {
       }
     }
     return direct ?? play ?? first ?? '';
+  }
+
+  /// 播放直链列表（同一视频的多个 CDN 节点地址；排除 /aweme/v1/play 跳转入口）。
+  static List<String> _playUrlList(Object? addr) {
+    if (addr is! Map) return const <String>[];
+    final list = addr['url_list'];
+    if (list is! List) return const <String>[];
+    final out = <String>[];
+    for (final u in list) {
+      if (u is! String || !u.startsWith('http')) continue;
+      if (u.contains('/aweme/v1/play')) continue;
+      if (!out.contains(u)) out.add(u);
+    }
+    return out;
   }
 
   static String _firstUrl(Object? addr) {

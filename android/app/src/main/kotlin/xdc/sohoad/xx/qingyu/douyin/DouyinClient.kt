@@ -20,7 +20,8 @@ class DouyinClient(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("douyin_auth", Context.MODE_PRIVATE)
     private val signer = DouyinSigner(appContext)
-    private val executor = Executors.newSingleThreadExecutor()
+    // 多页并发拉取（分类 tab 并行翻页）：固定 4 线程池。
+    private val executor = Executors.newFixedThreadPool(4)
     private val main = Handler(Looper.getMainLooper())
 
     // 推荐流去重/偏好：记住最近下发过的 aweme_id（filterGids / videoPrefer.halfMin,min / view_count）。
@@ -370,6 +371,81 @@ class DouyinClient(context: Context) {
         signedRequest("/aweme/v1/web/tab/feed/", "https://www.douyin.com/?recommend=1", p, "recfeed") { r ->
             r.getOrNull()?.let { logFeedStats("recfeed", it) }
         }
+    }
+    private var chanProbed = false
+
+    /// 诊断/能力探测：频道配置（/home/channel/setting/）与频道模块流（/aweme/v2/web/module/feed/）。
+    private fun probeChannelOnce() {
+        if (chanProbed) return
+        chanProbed = true
+        val p = commonParams()
+        p["channel"] = "channel_pc_web"
+        val cm = cookieMap()
+        val webid = cm["webid"]?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+        if (!webid.isNullOrBlank()) { p["webid"] = webid; p["globalwid"] = webid }
+        p["cpu_core_num"] = "24"
+        p["device_memory"] = "8"
+        signedRequest("/aweme/v1/web/home/channel/setting/", "https://www.douyin.com/", p, "chan") { r ->
+            val body = r.getOrNull()
+            if (body == null) { log("chan failed ${r.exceptionOrNull()?.message?.take(120)}"); return@signedRequest }
+            log("chan bodyLen=${body.length} body=${body.take(1300)}")
+            probeModuleOnce(webid ?: "")
+        }
+    }
+
+    private var moduleProbed = false
+
+    private fun probeModuleOnce(webid: String) {
+        if (moduleProbed) return
+        moduleProbed = true
+        val p = commonParams()
+        p["module_id"] = "3003101"
+        p["count"] = "20"
+        p["filterGids"] = ""
+        p["presented_ids"] = ""
+        p["refresh_index"] = "1"
+        p["refer_id"] = ""
+        p["refer_type"] = "10"
+        p["pull_type"] = "2"
+        p["awemePcRecRawData"] = "{\"is_xigua_user\":0,\"danmaku_switch_status\":0,\"is_client\":false}"
+        p["Seo-Flag"] = "0"
+        p["install_time"] = System.currentTimeMillis().toString()
+        p["tag_id"] = ""
+        p["use_lite_type"] = "0"
+        p["pre_log_id"] = ""
+        p["pre_item_ids"] = ""
+        p["pre_room_ids"] = ""
+        p["xigua_user"] = "0"
+        p["pc_libra_divert"] = "Windows"
+        p["support_h265"] = "1"
+        p["support_dash"] = "1"
+        p["active_id"] = ""
+        p["is_active_tab"] = "false"
+        p["cpu_core_num"] = "24"
+        p["device_memory"] = "8"
+        if (webid.isNotEmpty()) { p["webid"] = webid; p["globalwid"] = webid }
+        fun fire(tag: String, path: String, params: LinkedHashMap<String, String>, referer: String) {
+            signedRequest(path, referer, params, tag) { r ->
+                val body = r.getOrNull()
+                if (body != null) {
+                    log("$tag len=${body.length} head=${body.take(100)}")
+                    if (body.trimStart().startsWith("{")) logFeedStats(tag, body)
+                } else {
+                    log("$tag failed ${r.exceptionOrNull()?.message?.take(100)}")
+                }
+            }
+        }
+        fire("modv2", "/aweme/v2/web/module/feed/", p, "https://www.douyin.com/channel/300204")
+        val p1 = LinkedHashMap(p)
+        p1["module_id"] = "300204"
+        p1["channel_id"] = "300204"
+        fire("modv1", "/aweme/v1/web/module/feed/", p1, "https://www.douyin.com/channel/300204")
+        fire("chfeed1", "/aweme/v1/web/channel/feed/", p1, "https://www.douyin.com/channel/300204")
+        fire("chfeed2", "/aweme/v2/web/channel/feed/", p1, "https://www.douyin.com/channel/300204")
+        val tabp = buildFeedParams(count = 20, refreshIndex = 1)
+        tabp["channel_id"] = "300204"
+        tabp["module_id"] = "300204"
+        fire("tabch", "/aweme/v1/web/tab/feed/", tabp, "https://www.douyin.com/channel/300204")
     }
     private var favProbed = false
 
@@ -877,6 +953,19 @@ class DouyinClient(context: Context) {
             log("$tag adscan rawAd=$rawAd isAds=$isAds adSource=$adSource promotions=$promotions commerce=$commerce types=$types")
             val descs = awemes.take(4).map { it.optString("desc").take(18) }
             log("$tag likes=$likes ids=$ids descs=$descs")
+            try {
+                val first = awemes.firstOrNull()
+                val v = first?.optJSONObject("video")
+                val pa = v?.optJSONObject("play_addr")?.optJSONArray("url_list")
+                val urls = ArrayList<String>()
+                if (pa != null) {
+                    for (i in 0 until minOf(pa.length(), 5)) {
+                        val u = pa.optString(i)
+                        urls.add(u.substringBefore('?').takeLast(60))
+                    }
+                }
+                log("$tag playUrls=${urls}")
+            } catch (_: Throwable) {}
             if (adSamples.isNotEmpty()) log("$tag adsamples $adSamples")
         } catch (t: Throwable) {
             log("$tag stats failed: ${t.message}")

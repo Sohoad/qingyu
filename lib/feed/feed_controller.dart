@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../douyin/douyin_api.dart';
 import '../player/native_player.dart';
+import '../player/node_speed.dart';
 import '../player/video_quality.dart';
 import '../player/video_scale_mode.dart';
 import '../settings/settings_controller.dart';
@@ -75,6 +76,8 @@ class FeedController extends ChangeNotifier {
   Timer? _autoQualityTimer;
   bool _autoSwitchInFlight = false;
   int _lowBandwidthTicks = 0;
+  bool _nodeTestedThisLaunch = false;
+  bool _nodeTesting = false;
   double _commentInset = 0;
   bool _commentsOpen = false;
   final Map<String, List<DanmakuItem>> _danmaku = <String, List<DanmakuItem>>{};
@@ -240,7 +243,7 @@ class FeedController extends ChangeNotifier {
   List<DanmakuItem> get currentDanmaku =>
       hasFeed && _items.isNotEmpty ? (_danmaku[current.id] ?? const <DanmakuItem>[]) : const <DanmakuItem>[];
 
-  String _urlForItem(FeedItem item) {
+  String _baseUrlForItem(FeedItem item) {
     if (item.isGallery) return '';
     final q = settings.quality;
     if (q == VideoQuality.auto) {
@@ -248,6 +251,102 @@ class FeedController extends ChangeNotifier {
       return item.urlFor(_autoChosen);
     }
     return item.urlFor(q);
+  }
+
+  /// 把 URL 的 host 换成优选节点（测速验证过可用的节点；未设置时保持原地址）。
+  String _applyNode(String url) {
+    if (url.isEmpty) return url;
+    final host = settings.preferredNode;
+    if (host.isEmpty) return url;
+    if (NodeSpeedTester.hostOf(url) == host) return url;
+    return NodeSpeedTester.replaceHost(url, host);
+  }
+
+  String _urlForItem(FeedItem item) => _applyNode(_baseUrlForItem(item));
+
+  /// 启动/手动节点测速：用真实视频地址测试各 CDN 节点，按耗时排序存设置；
+  /// 自动优选模式下直接选最快节点作为后续播放节点。
+  Future<void> runNodeSpeedTest(
+      {String? sampleUrl, List<String>? presetUrls, bool manual = false}) async {
+    if (_nodeTesting) return;
+    final sampleUrls = <String>[];
+    void addUrl(String u) {
+      if (u.startsWith('http') && !sampleUrls.contains(u)) sampleUrls.add(u);
+    }
+
+    if (presetUrls != null) {
+      for (final u in presetUrls) addUrl(u);
+    }
+    if (sampleUrl != null) addUrl(sampleUrl);
+    for (final it in _items) {
+      if (it.isGallery) continue;
+      for (final u in it.playUrls) addUrl(u);
+      addUrl(_baseUrlForItem(it));
+      if (sampleUrls.length >= 16) break;
+    }
+    if (sampleUrls.isEmpty) return;
+    final sample = sampleUrls.first;
+    _nodeTesting = true;
+    try {
+      player.log('node test start host=${NodeSpeedTester.hostOf(sample)} samples=${sampleUrls.length}');
+      final results = await NodeSpeedTester.test(sampleUrls);
+      await settings.setNodeResults(results.map((e) => e.toJson()).toList());
+      final ok = results.where((e) => e.ok).toList();
+      if (ok.isEmpty) {
+        player.log('node test: all failed');
+        return;
+      }
+      for (final r in results.take(8)) {
+        player.log('node ${r.ok ? 'OK' : '--'} ${r.host} ${r.ms}ms ${r.kbps}KB/s');
+      }
+      if (settings.nodeAutoSelect) {
+        await settings.setPreferredNode(ok.first.host);
+        player.log('node auto pick ${ok.first.host} (${ok.first.ms}ms)');
+      }
+      if (manual) await _applyNodeToCurrent();
+    } finally {
+      _nodeTesting = false;
+    }
+  }
+
+  /// 设置里切换「自动优选（推荐）」：选最近一次测速里最快的可用节点。
+  Future<void> setAutoNodePreferred() async {
+    await settings.setNodeAutoSelect(true);
+    for (final e in settings.nodeResults) {
+      if (e['ok'] == true) {
+        await settings.setPreferredNode('${e['host']}');
+        break;
+      }
+    }
+    if (settings.preferredNode.isEmpty) {
+      await runNodeSpeedTest(manual: true);
+    } else {
+      await _applyNodeToCurrent();
+    }
+    notifyListeners();
+  }
+
+  /// 手动指定某个节点作为播放节点。
+  Future<void> selectNode(String host) async {
+    await settings.setNodeAutoSelect(false);
+    await settings.setPreferredNode(host);
+    player.log('node manual select $host');
+    await _applyNodeToCurrent();
+    notifyListeners();
+  }
+
+  Future<void> _applyNodeToCurrent() async {
+    if (!_hasFeed || _items.isEmpty) return;
+    final h = _players[_index];
+    if (h == null) return;
+    final saved = _position;
+    final wasPaused = _paused;
+    h.preparedUrl = null;
+    await _syncWindow(playCurrent: !wasPaused);
+    final cur = _players[_index];
+    if (saved > Duration.zero && cur != null) {
+      await player.seekTo(cur.playerId, saved);
+    }
   }
 
   Future<void> _autoQualityTick() async {
@@ -491,6 +590,7 @@ class FeedController extends ChangeNotifier {
       // 一直补到有足够的没看过的视频（最多翻 4 页）；全被过滤才降级用第一页。
       final watched = <String>{..._watchedIds};
       final collected = <FeedItem>[];
+      final fetched = <FeedItem>[];
       final seen = <String>{};
       var firstPage = <FeedItem>[];
       // 每次启动/刷新都从第一页游标开始，顺序翻几页（skipPages）再取内容：
@@ -501,7 +601,7 @@ class FeedController extends ChangeNotifier {
       _lastSkippedLow = 0;
       // 重装/首次启动本地游标被清空时，按当前时间随机跳过前 1~3 页，
       // 避免每次重装都从第一页拉到同一批默认视频。
-      final skipPages = _skipOverride >= 0
+      final baseSkip = _skipOverride >= 0
           ? _skipOverride
           : (DateTime.now().microsecondsSinceEpoch ~/ 1000) % 6;
       // 推荐流 /tab/feed 的 refresh_index 从 1 顺序递增（跳页靠 skipPages 消耗前面的批次）。
@@ -513,41 +613,104 @@ class FeedController extends ChangeNotifier {
       final recommendTab = tab == 'recommend';
       final featuredTab = tab == 'featured';
       final categoryTab = (recommendTab || featuredTab) ? null : tab;
-      final maxPages = categoryTab != null ? 18 : 8 + skipPages;
+      // 分类 tab 从第 1 页直接筛（不随机跳页）、并发 4 页拉取，命中 4 条或满 16 页就停；
+      // 推荐/精选保留随机跳页并串行翻页。
+      final skipPages = categoryTab != null ? 0 : baseSkip;
+      final maxPages = categoryTab != null ? 12 : 8 + skipPages;
+      final targetCount = categoryTab != null ? 4 : 8;
+      Future<void>? nodeFuture;
       var landscapeKept = 0;
-      // 多翻几页攒够视频（AI/短剧在循环里过滤；分类 tab 再过滤关键词）。
-      while (pages < maxPages && collected.length < 8 && hasMore) {
-        final page = await DouyinApi.fetchFeed(
-          count: 20,
-          refreshIndex: baseRefresh + pages,
-          cursor: cursor,
-          watchIds: List<String>.from(_recentPlayed),
-          likeIds: _likedIds.take(10).toList(),
-        );
-        if (page.items.isEmpty) break;
-        cursor = page.cursor;
-        hasMore = page.hasMore;
-        pages++;
-        if (skipped < skipPages) {
-          skipped++;
-          player.log('reload skip page=$skipped/$skipPages (fresh start)');
-          continue;
+
+      void maybeStartNodeTest(List<FeedItem> items) {
+        if (nodeFuture != null || !settings.nodeAutoSelect || _nodeTestedThisLaunch) {
+          return;
         }
-        if (firstPage.isEmpty) firstPage = page.items;
-        for (final item in page.items) {
-          if (!seen.add(item.id)) continue;
-          if (_isLowQualityItem(item)) {
-            _lastSkippedLow++;
+        final urls = <String>[];
+        for (final it in items) {
+          if (it.isGallery) continue;
+          for (final u in it.playUrls) {
+            if (u.startsWith('http') && !urls.contains(u)) urls.add(u);
+          }
+          final b = _baseUrlForItem(it);
+          if (b.startsWith('http') && !urls.contains(b)) urls.add(b);
+          if (urls.length >= 12) break;
+        }
+        if (urls.isNotEmpty) {
+          _nodeTestedThisLaunch = true;
+          nodeFuture = runNodeSpeedTest(sampleUrl: urls.first, presetUrls: urls);
+        }
+      }
+
+      if (categoryTab != null) {
+        const batchSize = 4;
+        while (pages < maxPages && collected.length < targetCount && hasMore) {
+          final batch = <int>[];
+          for (var k = 0; k < batchSize && pages + k < maxPages; k++) {
+            batch.add(pages + k);
+          }
+          final results = await Future.wait(batch.map((p) {
+            return DouyinApi.fetchFeed(
+              count: 20,
+              refreshIndex: baseRefresh + p,
+              cursor: cursor,
+              watchIds: List<String>.from(_recentPlayed),
+              likeIds: _likedIds.take(10).toList(),
+            ).then<FeedPage?>((v) => v, onError: (_) => null);
+          }));
+          var any = false;
+          for (final page in results) {
+            if (page == null || page.items.isEmpty) continue;
+            any = true;
+            maybeStartNodeTest(page.items);
+            if (firstPage.isEmpty) firstPage = page.items;
+            for (final item in page.items) {
+              if (!seen.add(item.id)) continue;
+              if (_isLowQualityItem(item)) {
+                _lastSkippedLow++;
+                continue;
+              }
+              fetched.add(item);
+              if (!VideoCategories.matches(item, categoryTab)) continue;
+              collected.add(item);
+            }
+          }
+          pages += batch.length;
+          hasMore = any;
+          if (!any) break;
+        }
+      } else {
+        while (pages < maxPages && collected.length < targetCount && hasMore) {
+          final page = await DouyinApi.fetchFeed(
+            count: 20,
+            refreshIndex: baseRefresh + pages,
+            cursor: cursor,
+            watchIds: List<String>.from(_recentPlayed),
+            likeIds: _likedIds.take(10).toList(),
+          );
+          if (page.items.isEmpty) break;
+          cursor = page.cursor;
+          hasMore = page.hasMore;
+          pages++;
+          maybeStartNodeTest(page.items);
+          if (skipped < skipPages) {
+            skipped++;
+            player.log('reload skip page=$skipped/$skipPages (fresh start)');
             continue;
           }
-          if (categoryTab != null && !VideoCategories.matches(item, categoryTab)) {
-            continue;
+          if (firstPage.isEmpty) firstPage = page.items;
+          for (final item in page.items) {
+            if (!seen.add(item.id)) continue;
+            if (_isLowQualityItem(item)) {
+              _lastSkippedLow++;
+              continue;
+            }
+            fetched.add(item);
+            if (recommendTab && item.width > item.height) {
+              if (landscapeKept >= 1) continue;
+              landscapeKept++;
+            }
+            collected.add(item);
           }
-          if (recommendTab && item.width > item.height) {
-            if (landscapeKept >= 1) continue;
-            landscapeKept++;
-          }
-          collected.add(item);
         }
       }
       player.log(
@@ -557,6 +720,10 @@ class FeedController extends ChangeNotifier {
         // 先降级显示第一页（保证有内容），后台继续翻页找没看过的。
         if (categoryTab != null) {
           collected.addAll(firstPage.where((e) => VideoCategories.matches(e, categoryTab)));
+          if (collected.isEmpty) {
+            collected.addAll(fetched.where((e) => VideoCategories.looseMatches(e, categoryTab)));
+          }
+          if (collected.isEmpty) collected.addAll(fetched);
         } else {
           collected.addAll(firstPage);
         }
@@ -611,6 +778,12 @@ class FeedController extends ChangeNotifier {
       unawaited(settings.setFeedCursor(cursor));
       // 下次 loadMore 的 refresh_index 接着本次翻到的位置继续。
       _refreshIndex = baseRefresh + pages - 1;
+      // 等启动节点测速结束再应用视频列表：第一次 prepare 就用最快节点。
+      if (nodeFuture != null) {
+        try {
+          await nodeFuture;
+        } catch (_) {}
+      }
       await _applyFeed(collected);
       if (needBackfill) unawaited(_loadMore());
     } catch (e) {

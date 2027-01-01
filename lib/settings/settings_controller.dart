@@ -84,6 +84,9 @@ class SettingsController extends ChangeNotifier {
         _hideBarsWhenPlaying = _prefs.getBool(_hideBarsKey) ?? true,
         _showBarsWhenPaused = _prefs.getBool(_showBarsKey) ?? true,
         _miniPlayerEnabled = _prefs.getBool(_miniPlayerKey) ?? false,
+        _nodeAutoSelect = _prefs.getBool(_nodeAutoKey) ?? true,
+        _preferredNode = _prefs.getString(_preferredNodeKey) ?? '',
+        _nodeResultsRaw = _prefs.getString(_nodeResultsKey) ?? '',
         _feedTab = _prefs.getString(_feedTabKey) ?? 'recommend',
         _hiddenFeedTabs = (_prefs.getString(_hiddenFeedTabsKey) ?? '')
             .split(',')
@@ -114,6 +117,9 @@ class SettingsController extends ChangeNotifier {
   static const String _showBarsKey = 'show_bars_when_paused';
   static const String _miniPlayerKey = 'mini_player_enabled';
   static const String _feedTabKey = 'feed_tab_v1';
+  static const String _nodeAutoKey = 'node_auto_select_v1';
+  static const String _preferredNodeKey = 'preferred_node_v1';
+  static const String _nodeResultsKey = 'node_results_v1';
   static const String _hiddenFeedTabsKey = 'hidden_feed_tabs_v1';
 
   /// 默认播放倍率的常规档位（显示两位小数）。
@@ -155,6 +161,9 @@ class SettingsController extends ChangeNotifier {
   bool _miniPlayerEnabled;
   String _feedTab;
   Set<String> _hiddenFeedTabs;
+  bool _nodeAutoSelect;
+  String _preferredNode;
+  String _nodeResultsRaw;
 
   VideoScaleMode get scaleMode => _scaleMode;
   VideoQuality get quality => _quality;
@@ -230,6 +239,44 @@ class SettingsController extends ChangeNotifier {
     if (!changed) return;
     notifyListeners();
     await _prefs.setString(_hiddenFeedTabsKey, _hiddenFeedTabs.join(','));
+  }
+
+  /// 播放节点：启动时自动测速并优选最快节点 / 手动指定节点。
+  bool get nodeAutoSelect => _nodeAutoSelect;
+  String get preferredNode => _preferredNode;
+  List<Map<String, dynamic>> get nodeResults {
+    if (_nodeResultsRaw.isEmpty) return const <Map<String, dynamic>>[];
+    try {
+      final v = jsonDecode(_nodeResultsRaw);
+      if (v is List) {
+        return v
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      }
+    } catch (_) {}
+    return const <Map<String, dynamic>>[];
+  }
+
+  Future<void> setNodeAutoSelect(bool v) async {
+    if (v == _nodeAutoSelect) return;
+    _nodeAutoSelect = v;
+    notifyListeners();
+    await _prefs.setBool(_nodeAutoKey, v);
+  }
+
+  Future<void> setPreferredNode(String host) async {
+    final h = host.trim();
+    if (h == _preferredNode) return;
+    _preferredNode = h;
+    notifyListeners();
+    await _prefs.setString(_preferredNodeKey, h);
+  }
+
+  Future<void> setNodeResults(List<Map<String, dynamic>> list) async {
+    _nodeResultsRaw = jsonEncode(list);
+    notifyListeners();
+    await _prefs.setString(_nodeResultsKey, _nodeResultsRaw);
   }
 
   /// 后台悬浮小窗播放（切到后台用系统悬浮窗继续播放，需悬浮窗权限）。

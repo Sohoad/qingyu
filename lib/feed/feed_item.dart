@@ -57,6 +57,7 @@ class FeedItem {
     this.location = '',
     this.images = const <String>[],
     this.musicUrl = '',
+    this.playUrls = const <String>[],
   });
 
   final String id;
@@ -92,6 +93,17 @@ class FeedItem {
 
   /// 背景音乐播放地址（图集帖用）。
   final String musicUrl;
+
+  /// 播放直链列表（同一视频的多个 CDN 节点地址，节点测速/优选用）。
+  final List<String> playUrls;
+
+  /// 指定 CDN 节点（host）上可用的播放地址；没有返回 null。
+  String? urlOnHost(String host) {
+    for (final u in playUrls) {
+      if (Uri.tryParse(u)?.host == host) return u;
+    }
+    return null;
+  }
 
   bool get isGallery => images.isNotEmpty;
 
@@ -130,6 +142,7 @@ extension FeedItemJson on FeedItem {
         'location': location,
         'images': images,
         'musicUrl': musicUrl,
+        'playUrls': playUrls,
         'accent': accent.toARGB32(),
       };
 }
@@ -169,6 +182,9 @@ FeedItem? feedItemFromJson(Map<String, dynamic> m) {
         ? (m['images'] as List).whereType<String>().toList()
         : const <String>[],
     musicUrl: '${m['musicUrl'] ?? ''}',
+    playUrls: (m['playUrls'] is List)
+        ? (m['playUrls'] as List).whereType<String>().toList()
+        : const <String>[],
   );
 }
 
