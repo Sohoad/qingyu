@@ -1,6 +1,7 @@
 package xdc.sohoad.xx.qingyu.stat
 
 import android.content.Context
+import android.util.Log
 import com.baidu.mobstat.StatService
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
@@ -23,6 +24,21 @@ class StatPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             StatService.init(ctx, APP_KEY, "qingyu")
             StatService.setAuthorizedState(ctx, false)
             inited = true
+        } catch (_: Throwable) {
+        }
+        // 百度统计测试设备信息（logcat tag BaiduMobStat）：测试设备 ID / 设备名称 / AndroidId。
+        try {
+            val testDeviceId = StatService.getTestDeviceId(ctx)
+            Log.d("BaiduMobStat", "Test DeviceId : $testDeviceId")
+        } catch (t: Throwable) {
+            Log.d("BaiduMobStat", "getTestDeviceId failed: ${t.message}")
+        }
+        try {
+            val deviceName = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
+            val androidId = android.provider.Settings.Secure.getString(
+                ctx.contentResolver, android.provider.Settings.Secure.ANDROID_ID,
+            )
+            Log.d("BaiduMobStat", "Device Name : $deviceName | AndroidId : $androidId")
         } catch (_: Throwable) {
         }
     }

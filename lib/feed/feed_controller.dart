@@ -120,6 +120,11 @@ class FeedController extends ChangeNotifier {
   void setCommentsOpen(bool value) {
     if (_commentsOpen == value) return;
     _commentsOpen = value;
+    final pid = _currentPlayerId;
+    if (pid != null) {
+      // 评论区展开时强制循环当前视频，不自动切下一条；收起后恢复用户的循环设置。
+      unawaited(player.setLoop(pid, value ? true : _looping));
+    }
     notifyListeners();
   }
 
@@ -1019,7 +1024,10 @@ class FeedController extends ChangeNotifier {
         if (pos != null) _position = Duration(milliseconds: pos.toInt());
         _saveResumeThrottled();
         // 关闭循环播放时：播完自动切下一条。
-        if (event['state'] == 'ended' && !_looping && !_endingHandled) {
+        if (event['state'] == 'ended' &&
+            !_looping &&
+            !_endingHandled &&
+            !_commentsOpen) {
           _endingHandled = true;
           _onVideoEnded();
         }

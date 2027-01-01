@@ -523,7 +523,7 @@ class DouyinClient(context: Context) {
                     val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                     val resp = stream?.bufferedReader()?.use { it.readText() } ?: ""
                     conn.disconnect()
-                    log("$tag post http=$code bodyLen=${resp.length} head=${resp.take(160)}")
+                    log("$tag post http=$code bodyLen=${resp.length} head=${resp.take(320)}")
                     if (code !in 200..299) {
                         Result.failure(IllegalStateException("HTTP $code: ${resp.take(200)}"))
                     } else if (resp.isBlank()) {
@@ -585,19 +585,28 @@ class DouyinClient(context: Context) {
     ) {
         executor.execute {
             try {
+                // 按 myDV 的评论发布参数补齐：
+                // params: app_name=aweme / enter_from=discover / previous_page=discover；
+                // body: reply_id, reply_to_reply_id, aweme_id, text, text_extra=[],
+                //       comment_send_celltime=0, comment_video_celltime=0；referer 用 discover?modal_id。
                 val params = commonParams()
                 params["aweme_id"] = awemeId
+                params["app_name"] = "aweme"
+                params["enter_from"] = "discover"
+                params["previous_page"] = "discover"
                 signedPost(
-                    "/aweme/v1/web/comment/publish/",
-                    "https://www.douyin.com/video/$awemeId",
+                    "/aweme/v1/web/comment/publish",
+                    "https://www.douyin.com/discover?modal_id=$awemeId",
                     params,
                     encode(
                         linkedMapOf(
+                            "reply_id" to replyId.ifEmpty { "0" },
+                            "reply_to_reply_id" to replyToReplyId.ifEmpty { "0" },
                             "aweme_id" to awemeId,
                             "text" to text,
-                            "reply_id" to replyId,
-                            "reply_to_reply_id" to replyToReplyId,
                             "text_extra" to "[]",
+                            "comment_send_celltime" to "0",
+                            "comment_video_celltime" to "0",
                         ),
                     ),
                     "publishComment",

@@ -48,6 +48,7 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
     super.initState();
     _pageController = PageController();
     WidgetsBinding.instance.addObserver(this);
+    _controller.addListener(_onControllerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _controller.init();
       _syncSystemUi();
@@ -69,9 +70,14 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _controller.removeListener(_onControllerChanged);
     WidgetsBinding.instance.removeObserver(this);
     _pageController.dispose();
     super.dispose();
+  }
+
+  void _onControllerChanged() {
+    if (mounted) _syncSystemUi();
   }
 
   @override
@@ -82,24 +88,47 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
     });
   }
 
-  /// 横屏时进沉浸式（隐藏状态栏/导航栏），竖屏恢复 edge-to-edge。
+  String _lastUiMode = '';
+
+  /// 系统栏模式：
+  ///  - 横屏：沉浸式（隐藏状态栏/导航栏）；
+  ///  - 竖屏播放中：按「播放时隐藏系统状态栏」开关决定；
+  ///  - 竖屏暂停：按「暂停时显示系统状态栏」开关决定。
   void _syncSystemUi() {
     final views = WidgetsBinding.instance.platformDispatcher.views;
     if (views.isEmpty) return;
     final size = views.first.physicalSize;
     final landscape = size.width > size.height;
-    if (_lastLandscape == landscape) return;
-    final rotated = _lastLandscape != null;
+    final rotated = _lastLandscape != null && _lastLandscape != landscape;
     _lastLandscape = landscape;
-    SystemChrome.setEnabledSystemUIMode(
-      landscape ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
-    );
     // 横竖屏切换时，把当前打开的评论区/设置窗口关掉，避免横屏面板留在竖屏里。
     if (rotated && _panelOpen) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _panelOpen) Navigator.of(context).maybePop();
       });
     }
+    final s = _controller.settings;
+    final playing = !_controller.paused;
+    bool immersive;
+    if (landscape) {
+      immersive = true;
+    } else if (playing) {
+      immersive = s.hideBarsWhenPlaying;
+    } else {
+      immersive = !s.showBarsWhenPaused;
+    }
+    final key = '${landscape ? 'L' : 'P'}${immersive ? 'I' : 'E'}';
+    if (key == _lastUiMode) return;
+    _lastUiMode = key;
+    SystemChrome.setEnabledSystemUIMode(
+      immersive ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+    );
+    SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      systemNavigationBarColor: immersive ? Colors.transparent : Colors.black,
+      systemNavigationBarIconBrightness: Brightness.light,
+    ));
   }
 
   @override
@@ -705,13 +734,16 @@ class _DanmakuOverlayState extends State<_DanmakuOverlay>
       shadows: const [Shadow(color: Colors.black87, blurRadius: 4)],
     );
     while (_nextIndex < items.length && items[_nextIndex].timeMs <= _clockMs) {
-      final d = items[_nextIndex++];
+      final d = items[_nextIndex];
       final tp = TextPainter(
         text: TextSpan(text: d.text, style: style),
         textDirection: TextDirection.ltr,
         maxLines: 1,
       )..layout();
       final row = _pickRow(rows, width);
+      // 没有完全空出来的行就先不发，等下一帧，避免弹幕重叠。
+      if (row < 0) break;
+      _nextIndex++;
       final speed = width / 7.5 + fontSize * 2;
       _live.add(_LiveDanmaku(
         row: row,
@@ -729,9 +761,8 @@ class _DanmakuOverlayState extends State<_DanmakuOverlay>
     setState(() {});
   }
 
+  /// 返回一条尾部已经完全离开屏幕右侧（留 24px 间距）的行；没有就返回 -1，调用方延后发射。
   int _pickRow(int rows, double width) {
-    var bestRow = 0;
-    var bestEdge = double.infinity;
     for (var r = 0; r < rows; r++) {
       var edge = 0.0;
       for (final l in _live) {
@@ -740,12 +771,8 @@ class _DanmakuOverlayState extends State<_DanmakuOverlay>
         if (e > edge) edge = e;
       }
       if (edge < width - 24) return r;
-      if (edge < bestEdge) {
-        bestEdge = edge;
-        bestRow = r;
-      }
     }
-    return bestRow;
+    return -1;
   }
 
   @override
@@ -1001,6 +1028,8 @@ class _FeedPageLayerState extends State<_FeedPageLayer> {
                   if (x < w * 0.12 || x > w * 0.88) {
                     _startBoost(2.0);
                   } else {
+                    // 长按分区：给一个拟物触感震动反馈。
+                    HapticFeedback.mediumImpact();
                     _handleZoneLongPress(d.localPosition, constraints.biggest);
                   }
                 },
@@ -1271,16 +1300,18 @@ class _HudLayout extends StatelessWidget {
     final showCap = _opacityOf('caption') >= 0;
     final showProg = _opacityOf('progress') >= 0;
     final showPlay = _opacityOf('playIcon') >= 0;
+    final roundCorners = landscape && controller.settings.landscapeRoundCorners;
 
     // 文案/按钮栏的底边：进度条在就给它让位；进度条隐藏时自动下沉补位，
     // 但播放中常驻层要给底部那条“隐形进度条手势区”留出位置（不低于 44）。
     // 文案位置固定：进度条隐藏时也在原位隐藏，不再让文案下移补位。
     final double rowBottom = landscape ? 82.0 : 92.0;
 
-    return Stack(
+    final stack = Stack(
       fit: StackFit.expand,
       children: [
-        if (showTop)
+        // 横屏适配圆角时顶栏不显示（状态栏已沉浸，避免顶到圆角）。
+        if (showTop && !roundCorners)
           Positioned(
             top: 0,
             left: 0,
@@ -1323,12 +1354,17 @@ class _HudLayout extends StatelessWidget {
                 const SizedBox(width: 8),
                 _wrap(
                   'actionRail',
-                  _ActionRail(
-                    controller: controller,
-                    item: item,
-                    onOpenProfile: onOpenProfile,
-                    onOpenComments: onOpenComments,
-                    onOpenSettings: onOpenSettings,
+                  // 横屏右栏缩小一点，避免头像贴在圆角/挖孔区域。
+                  Transform.scale(
+                    scale: roundCorners ? 0.82 : 1.0,
+                    alignment: Alignment.bottomRight,
+                    child: _ActionRail(
+                      controller: controller,
+                      item: item,
+                      onOpenProfile: onOpenProfile,
+                      onOpenComments: onOpenComments,
+                      onOpenSettings: onOpenSettings,
+                    ),
                   ),
                 ),
               ],
@@ -1349,6 +1385,12 @@ class _HudLayout extends StatelessWidget {
             ),
           ),
       ],
+    );
+    if (!roundCorners) return stack;
+    // 横屏圆角适配：左右各留 26px、上下留边，头像/按钮不会落进手机圆角里。
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(26, 10, 26, 12),
+      child: stack,
     );
   }
 }
@@ -2491,6 +2533,7 @@ class _CommentsSheetState extends State<_CommentsSheet> {
     Offset globalPos, {
     VoidCallback? onReply,
   }) async {
+    HapticFeedback.mediumImpact();
     final screen = MediaQuery.sizeOf(context);
     const bubbleW = 208.0;
     const rowH = 44.0;

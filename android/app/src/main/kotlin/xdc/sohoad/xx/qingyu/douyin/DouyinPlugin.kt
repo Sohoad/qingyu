@@ -200,23 +200,44 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
                 cm.setAcceptThirdPartyCookies(web, true)
                 web.settings.javaScriptEnabled = true
                 web.settings.domStorageEnabled = true
+                // 移动网页版没有登录入口，用 PC UA 打开创作者中心（有扫码/验证码登录）。
+                web.settings.userAgentString =
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
+                web.settings.useWideViewPort = true
+                web.settings.loadWithOverviewMode = true
+                web.settings.setSupportZoom(true)
                 web.webViewClient = WebViewClient()
+                val dm = act.resources.displayMetrics
+                fun dp(v: Int) = (v * dm.density).toInt()
+                val sbRes = act.resources.getIdentifier("status_bar_height", "dimen", "android")
+                val sb = if (sbRes > 0) act.resources.getDimensionPixelSize(sbRes) else dp(24)
                 val root = LinearLayout(act).apply {
                     orientation = LinearLayout.VERTICAL
                     setBackgroundColor(Color.BLACK)
                 }
                 val bar = LinearLayout(act).apply {
                     orientation = LinearLayout.HORIZONTAL
-                    setPadding(28, 28, 20, 12)
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setBackgroundColor(Color.parseColor("#17191E"))
+                    setPadding(dp(16), sb + dp(6), dp(12), dp(8))
                 }
                 val tip = TextView(act).apply {
-                    text = "登录抖音（扫码或手机号验证）"
+                    text = "抖音登录"
                     setTextColor(Color.WHITE)
-                    textSize = 16f
+                    textSize = 17f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 }
-                val close = Button(act).apply {
-                    text = "关闭"
+                val close = TextView(act).apply {
+                    text = "✕"
+                    setTextColor(Color.WHITE)
+                    textSize = 15f
+                    gravity = android.view.Gravity.CENTER
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.OVAL
+                        setColor(Color.parseColor("#2A2E3A"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
                     setOnClickListener { loginDialog?.dismiss() }
                 }
                 bar.addView(tip)
@@ -232,7 +253,9 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
                 val poll = object : Runnable {
                     override fun run() {
                         if (finished) return
-                        val cookie = cm.getCookie("https://www.douyin.com") ?: ""
+                        val c1 = cm.getCookie("https://www.douyin.com") ?: ""
+                        val c2 = cm.getCookie("https://creator.douyin.com") ?: ""
+                        val cookie = mergeCookies(c1, c2)
                         if (cookie.contains("sessionid=") || cookie.contains("sid_tt=")) {
                             finished = true
                             cm.flush()
@@ -263,12 +286,27 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
                     }
                 }
                 dialog.show()
-                web.loadUrl("https://www.douyin.com/")
+                web.loadUrl("https://creator.douyin.com/")
                 mainHandler.postDelayed(poll, 1500)
             } catch (t: Throwable) {
                 result.error("LOGIN_FAILED", t.message ?: "打开登录页失败", null)
             }
         }
+    }
+
+    /** 合并多个 Cookie 字符串（同名后者覆盖前者）。 */
+    private fun mergeCookies(a: String, b: String): String {
+        val map = LinkedHashMap<String, String>()
+        for (src in listOf(a, b)) {
+            for (part in src.split(";")) {
+                val p = part.trim()
+                if (p.isEmpty()) continue
+                val idx = p.indexOf('=')
+                if (idx <= 0) continue
+                map[p.substring(0, idx).trim()] = p.substring(idx + 1).trim()
+            }
+        }
+        return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
     companion object {
