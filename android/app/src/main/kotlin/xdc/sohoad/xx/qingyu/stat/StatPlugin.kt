@@ -43,6 +43,19 @@ class StatPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         }
     }
 
+    private fun logDevice(ctx: Context) {
+        try {
+            val testDeviceId = StatService.getTestDeviceId(ctx)
+            val deviceName = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
+            val androidId = android.provider.Settings.Secure.getString(
+                ctx.contentResolver, android.provider.Settings.Secure.ANDROID_ID,
+            )
+            Log.d("BaiduMobStat", "afterStart Test DeviceId : $testDeviceId")
+            Log.d("BaiduMobStat", "Device Name : $deviceName | AndroidId : $androidId")
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel?.setMethodCallHandler(null)
         channel = null
@@ -55,6 +68,7 @@ class StatPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 val ok = call.argument<Boolean>("authorized") ?: false
                 try {
                     if (ctx != null && inited) StatService.setAuthorizedState(ctx, ok)
+                    Log.d("BaiduMobStat", "setAuthorized=$ok")
                 } catch (_: Throwable) {
                 }
                 result.success(null)
@@ -64,8 +78,10 @@ class StatPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     if (ctx != null && inited && !started) {
                         StatService.start(ctx)
                         started = true
+                        logDevice(ctx)
                     }
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    Log.d("BaiduMobStat", "start failed: ${t.message}")
                 }
                 result.success(null)
             }
