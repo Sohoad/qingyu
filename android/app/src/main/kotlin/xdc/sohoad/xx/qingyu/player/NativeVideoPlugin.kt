@@ -37,6 +37,12 @@ class NativeVideoPlugin :
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var bandwidthMeter: DefaultBandwidthMeter? = null
     private var miniPlayer: MiniPlayer? = null
+    private var miniEnabled = false
+    private var miniPlaylist: List<Pair<String, String>> = emptyList()
+    private var miniLoop = true
+    private var miniAspect = 16.0 / 9.0
+    private var lastActivePlayerId = 0
+    private var bgMiniHandled = false
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         instance = this
@@ -97,6 +103,42 @@ class NativeVideoPlugin :
                 "miniAction",
                 mapOf("action" to "expand", "index" to idx, "positionMs" to position),
             )
+        }
+    }
+
+    /// Activity onPause/onStop 调用：记录当前播放器进度并立刻暂停应用内播放；若开了小窗，同步秒弹小窗（不等 Dart）。
+    fun handleAppBackground() {
+        val pid = lastActivePlayerId
+        val cur = players[pid]
+        val pos = cur?.currentPositionMs() ?: 0L
+        val wasPlaying = cur?.isPlayingNow() ?: false
+        pauseAllForBackground()
+        if (bgMiniHandled) return
+        bgMiniHandled = true
+        val ctx = appContext ?: return
+        if (!miniEnabled || miniPlaylist.isEmpty()) return
+        if (!android.provider.Settings.canDrawOverlays(ctx)) return
+        try {
+            if (miniPlayer == null) {
+                val existing = MiniPlayer.active
+                if (existing != null) {
+                    miniPlayer = existing
+                } else {
+                    miniPlayer = MiniPlayer(ctx, onExpand = { idx, position ->
+                        miniPlayer?.hide()
+                        bringAppToFront(ctx)
+                        methodChannel?.invokeMethod(
+                            "miniAction",
+                            mapOf("action" to "expand", "index" to idx, "positionMs" to position),
+                        )
+                    })
+                }
+            }
+            miniPlayer?.let { bindMiniExpand(it) }
+            miniPlayer?.show(miniPlaylist, 0, pos, wasPlaying, miniLoop, miniAspect)
+            Log.i("qingyuPlayer", "mini instant shown items=${miniPlaylist.size} pos=$pos wasPlaying=$wasPlaying")
+        } catch (t: Throwable) {
+            Log.w("qingyuPlayer", "mini instant show failed: ${t.message}")
         }
     }
 
@@ -193,6 +235,32 @@ class NativeVideoPlugin :
                 } catch (t: Throwable) {
                     Log.w("qingyuPlayer", "requestOverlayPermission failed: ${t.message}")
                 }
+                result.success(null)
+                return
+            }
+            "setMiniEnabled" -> {
+                miniEnabled = call.argument<Boolean>("enabled") ?: false
+                if (!miniEnabled) {
+                    try {
+                        (miniPlayer ?: MiniPlayer.active)?.hide()
+                    } catch (_: Throwable) {
+                    }
+                }
+                result.success(null)
+                return
+            }
+            "updateMiniSource" -> {
+                val raw = call.argument<List<*>>("items") ?: emptyList<Any>()
+                miniPlaylist = raw.mapNotNull { m ->
+                    if (m is Map<*, *>) {
+                        val u = m["url"]?.toString() ?: ""
+                        if (u.isBlank()) null else u to (m["title"]?.toString() ?: "")
+                    } else {
+                        null
+                    }
+                }
+                miniLoop = call.argument<Boolean>("loop") ?: true
+                miniAspect = call.argument<Number>("aspect")?.toDouble() ?: (16.0 / 9.0)
                 result.success(null)
                 return
             }
@@ -294,7 +362,7 @@ class NativeVideoPlugin :
                     result.success(null)
                 }
             }
-            "play" -> { player.play(); result.success(null) }
+            "play" -> { lastActivePlayerId = playerId; player.play(); result.success(null) }
             "pause" -> { player.pause(); result.success(null) }
             "seekTo" -> {
                 player.seekTo(call.argument<Number>("positionMs")?.toLong() ?: 0L)
@@ -336,6 +404,7 @@ class NativeVideoPlugin :
         @JvmStatic
         fun onAppForeground() {
             try {
+                instance?.bgMiniHandled = false
                 val shared = MiniPlayer.active ?: instance?.miniPlayer ?: return
                 if (!shared.isShowing) return
                 val idx = shared.currentIndex
@@ -362,7 +431,7 @@ class NativeVideoPlugin :
         @JvmStatic
         fun onAppBackground() {
             try {
-                instance?.pauseAllForBackground()
+                instance?.handleAppBackground()
             } catch (_: Throwable) {
             }
         }

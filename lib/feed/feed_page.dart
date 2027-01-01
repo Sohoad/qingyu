@@ -45,6 +45,10 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
   /// 小窗收起的视频索引/进度（引擎被系统回收后从原生取回，等 feed 加载好再跳）。
   int? _miniBaseIndex;
   List<int>? _pendingMiniExpand;
+  /// 当前停在「加载中」占位页时的目标页索引（新视频到达后自动切到该页播放）。
+  int? _loadingPageIndex;
+  String _miniSourceKey = '';
+  bool _miniEnabledLast = false;
 
   FeedController get _controller => widget.controller;
 
@@ -75,6 +79,7 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
       _syncSystemUi();
       _maybeShowDisclaimer();
       unawaited(_applyPendingMiniExpand());
+      _pushMiniSource();
     });
   }
 
@@ -124,6 +129,33 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
     _jumpFromMini(idx, pos);
   }
 
+  /// 把当前小窗可播列表/循环/宽高比缓存到原生：退后台时原生 onPause 直接秒弹小窗（不等 Dart 异步）。
+  void _pushMiniSource() {
+    final c = _controller;
+    final s = c.settings;
+    if (_miniEnabledLast != s.miniPlayerEnabled) {
+      _miniEnabledLast = s.miniPlayerEnabled;
+      unawaited(NativeVideoPlayer.instance.setMiniEnabled(s.miniPlayerEnabled));
+    }
+    if (!c.hasFeed || c.items.isEmpty) return;
+    final key = '${c.index}|${c.items.length}|${c.looping}|${c.items[c.index].id}';
+    if (key == _miniSourceKey) return;
+    _miniSourceKey = key;
+    final items = <Map<String, String>>[];
+    for (var i = c.index; i < c.items.length && items.length < 8; i++) {
+      final it = c.items[i];
+      final url = c.videoUrlFor(it);
+      if (url.isEmpty) continue;
+      items.add(<String, String>{'url': url, 'title': it.author});
+    }
+    if (items.isEmpty) return;
+    unawaited(NativeVideoPlayer.instance.updateMiniSource(
+      items: items,
+      loop: c.looping,
+      aspect: c.aspectFor(c.index),
+    ));
+  }
+
   void _onControllerChanged() {
     if (!mounted) return;
     _syncSystemUi();
@@ -131,6 +163,15 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
       final p = _pendingMiniExpand!;
       _pendingMiniExpand = null;
       _jumpFromMini(p[0], p[1]);
+    }
+    _pushMiniSource();
+    // 之前停在「加载中」占位页：新视频到了，自动切到该页开始播放。
+    final loadIdx = _loadingPageIndex;
+    if (loadIdx != null && _controller.items.length > loadIdx) {
+      _loadingPageIndex = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _controller.onPageChanged(loadIdx);
+      });
     }
     // 顶栏切换「推荐/精选」后回到第一页。
     final tab = _controller.settings.feedTab;
@@ -236,6 +277,13 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
       return;
     }
     final p = NativeVideoPlayer.instance;
+    // 原生 onPause 已按缓存的播放源瞬间弹出小窗时，Dart 这边不再重复创建。
+    if (await p.isMiniPlayerShown()) {
+      log('bg mini already shown by native');
+      _miniActive = true;
+      _miniBaseIndex = _controller.index;
+      return;
+    }
     final permitted = await p.hasOverlayPermission();
     log('bg overlay permission=$permitted');
     if (!permitted) return;
@@ -333,8 +381,11 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
                           durationMs: controller.settings.pageSwitchMs,
                         ),
                   onPageChanged: _handlePageChanged,
-                  itemCount: controller.items.length,
+                  itemCount: controller.items.length + (controller.feedHasMore ? 1 : 0),
                   itemBuilder: (context, index) {
+                    if (index >= controller.items.length) {
+                      return const _FeedLoadingMorePage();
+                    }
                     final item = controller.items[index];
                     final showHud =
                         index == controller.index && controller.showControls;
@@ -498,6 +549,13 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
     if (_panelOpen && mounted) {
       Navigator.of(context).maybePop();
     }
+    if (index >= _controller.items.length) {
+      // 滑到列表末尾的「加载中」占位页：触发加载，新视频到达后自动切页播放。
+      _loadingPageIndex = index;
+      unawaited(_controller.loadMoreNow());
+      return;
+    }
+    _loadingPageIndex = null;
     _controller.onPageChanged(index);
   }
 }
@@ -548,6 +606,37 @@ class _FrostedPanel extends StatelessWidget {
   }
 }
 
+/// 上滑到列表末尾、后续视频还没加载时显示的占位页（加载好后自动切到新视频）。
+class _FeedLoadingMorePage extends StatelessWidget {
+  const _FeedLoadingMorePage();
+
+  @override
+  Widget build(BuildContext context) {
+    return ColoredBox(
+      color: Colors.black,
+      child: SafeArea(
+        child: Align(
+          alignment: Alignment.bottomCenter,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 44),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: const [
+                SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: CircularProgressIndicator(strokeWidth: 2.6, color: Colors.white70),
+                ),
+                SizedBox(height: 12),
+                Text('加载中…', style: TextStyle(color: Colors.white70, fontSize: 13)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 class _FeedLoadingView extends StatelessWidget {
   const _FeedLoadingView();
 
@@ -1309,6 +1398,25 @@ class _GalleryViewState extends State<_GalleryView> {
 
   int get _count => widget.item.images.length;
 
+  static const Map<String, String> _imgHeaders = {
+    'Referer': 'https://www.douyin.com/',
+    'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36',
+  };
+
+  ImageProvider _provider(String url) =>
+      NetworkImage(url, headers: _imgHeaders);
+
+  /// 提前把当前页前后几张图下载并解成纹理，切图/滑动时直接出图不黑屏。
+  void _precacheAround(int page) {
+    if (!mounted) return;
+    for (final i in [page, page + 1, page - 1, page + 2, page - 2]) {
+      if (i < 0 || i >= _count) continue;
+      precacheImage(_provider(widget.item.images[i]), context,
+          onError: (_, __) {});
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -1316,6 +1424,9 @@ class _GalleryViewState extends State<_GalleryView> {
     _pageController = PageController(initialPage: _page);
     widget.controller.addListener(_onController);
     _timer = Timer.periodic(const Duration(milliseconds: 200), _tick);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (widget.isCurrent) _precacheAround(_page);
+    });
   }
 
   @override
@@ -1323,7 +1434,10 @@ class _GalleryViewState extends State<_GalleryView> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isCurrent != widget.isCurrent) {
       _accumMs = 0;
-      if (widget.isCurrent) _syncFromController();
+      if (widget.isCurrent) {
+        _syncFromController();
+        WidgetsBinding.instance.addPostFrameCallback((_) => _precacheAround(_page));
+      }
     }
   }
 
@@ -1355,6 +1469,7 @@ class _GalleryViewState extends State<_GalleryView> {
     _page = i;
     _accumMs = 0;
     widget.controller.setGalleryIndex(i);
+    _precacheAround(i);
     if (mounted) setState(() {});
   }
 
@@ -1390,8 +1505,12 @@ class _GalleryViewState extends State<_GalleryView> {
           PageView.builder(
             controller: _pageController,
             itemCount: images.length,
+            allowImplicitScrolling: true,
             onPageChanged: _onPageChanged,
-            itemBuilder: (context, i) => _GalleryImage(url: images[i]),
+            itemBuilder: (context, i) => _GalleryImage(
+              url: images[i],
+              provider: _provider(images[i]),
+            ),
           ),
           if (images.length > 1)
             Positioned(
@@ -1421,27 +1540,28 @@ class _GalleryViewState extends State<_GalleryView> {
   }
 }
 
-/// 图集里的单张图片：全屏 contain，带抖音 Referer 头（CDN 防盗链）。
+/// 图集里的单张图片：全屏 cover（铺满，不留大黑边），预缓存后直接出图。
 class _GalleryImage extends StatelessWidget {
-  const _GalleryImage({required this.url});
+  const _GalleryImage({required this.url, required this.provider});
 
   final String url;
+  final ImageProvider provider;
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Image.network(
-        url,
-        fit: BoxFit.contain,
+    return SizedBox.expand(
+      child: Image(
+        image: provider,
+        fit: BoxFit.cover,
         gaplessPlayback: true,
-        headers: const {
-          'Referer': 'https://www.douyin.com/',
-          'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36',
-        },
-        loadingBuilder: (context, child, progress) => progress == null
-            ? child
-            : const Center(
+        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+          if (wasSynchronouslyLoaded || frame != null) return child;
+          // 帧还没解出来：先显示上一帧底色 + 小转圈，避免一大块纯黑。
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              child,
+              const Center(
                 child: SizedBox(
                   width: 28,
                   height: 28,
@@ -1451,6 +1571,9 @@ class _GalleryImage extends StatelessWidget {
                   ),
                 ),
               ),
+            ],
+          );
+        },
         errorBuilder: (context, error, stack) => const Center(
           child: Icon(Icons.broken_image_outlined, color: Colors.white38, size: 42),
         ),

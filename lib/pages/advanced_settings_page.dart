@@ -291,6 +291,44 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(16, 48, 16, 28),
                   children: [
+              Material(
+                color: const Color(0xFF17191E),
+                borderRadius: BorderRadius.circular(16),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: () async {
+                    Navigator.of(context).pop();
+                    await _controller.shuffleFeed();
+                  },
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                    child: Row(
+                      children: [
+                        Icon(Icons.refresh_rounded, color: Color(0xFFFF2C55)),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('换一批视频',
+                                  style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w600)),
+                              SizedBox(height: 2),
+                              Text('重新拉取一批新的推荐视频',
+                                  style: TextStyle(
+                                      color: Colors.white54, fontSize: 12)),
+                            ],
+                          ),
+                        ),
+                        Icon(Icons.chevron_right_rounded, color: Colors.white38),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
               _sectionTitle('视频清晰度（全局）'),
               SegmentedButton<VideoQuality>(
                 showSelectedIcon: false,
@@ -503,6 +541,7 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
                 value: s.miniPlayerEnabled,
                 onChanged: (v) async {
                   await s.setMiniPlayerEnabled(v);
+                  NativeVideoPlayer.instance.setMiniEnabled(v);
                   if (v) {
                     final p = NativeVideoPlayer.instance;
                     final ok = await p.hasOverlayPermission();

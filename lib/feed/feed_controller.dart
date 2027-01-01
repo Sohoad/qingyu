@@ -82,6 +82,9 @@ class FeedController extends ChangeNotifier {
   double _tempSpeed = 0;
   bool _loggedIn = false;
   int _galleryIndex = 0;
+  _PlayerHandle? _galleryAudio;
+  int _skipOverride = -1;
+  bool _skipResumeOnce = false;
   String _pendingResumeId = '';
   int _pendingResumePosMs = 0;
   int _lastResumeSave = 0;
@@ -108,6 +111,8 @@ class FeedController extends ChangeNotifier {
   bool get looping => _looping;
   bool get feedLoading => _feedLoading;
   bool get hasFeed => _hasFeed;
+  bool get feedHasMore => _feedHasMore;
+  bool get loadingMore => _loadingMore;
   String? get error => _error;
   String? get feedError => _feedError;
   /// 当前是否是图集（图文）视频：进度条/位置按每张图 4 秒折算到 0..count*4s。
@@ -406,6 +411,19 @@ class FeedController extends ChangeNotifier {
   /// 当前视频的最佳播放地址（悬浮小窗播放列表用）。
   String videoUrlFor(FeedItem it) => _urlForItem(it);
 
+  /// 上滑到底部时由界面触发继续加载。
+  Future<void> loadMoreNow() => _loadMore();
+
+  /// 「换一批」：随机多跳几页重新拉一批新视频（不复用上次播放的那条）。
+  Future<void> shuffleFeed() async {
+    _skipOverride = 2 + (DateTime.now().microsecondsSinceEpoch % 6);
+    _skipResumeOnce = true;
+    player.log('shuffle feed skip=$_skipOverride');
+    await reloadFeed();
+    _skipOverride = -1;
+    _skipResumeOnce = false;
+  }
+
   int _lastSkippedLow = 0;
 
   /// 美女/颜值类偏好关键词：推荐 tab 的“对推”按这些关键词加权排序。
@@ -443,6 +461,11 @@ class FeedController extends ChangeNotifier {
     _feedError = null;
     notifyListeners();
     try {
+      // 未登录时抖音会直接返回 blocked：先确认登录态，给出明确提示。
+      _loggedIn = await DouyinApi.hasLogin();
+      if (!_loggedIn) {
+        throw StateError('尚未登录抖音：请点下方「填写 Cookie」→「抖音网页登录」，登录后再刷推荐流。');
+      }
       // 重启后也要把播放历史里的过滤掉：第一页不足 4 条未播过的就继续翻页补，
       // 一直补到有足够的没看过的视频（最多翻 4 页）；全被过滤才降级用第一页。
       final watched = <String>{..._watchedIds};
@@ -457,7 +480,9 @@ class FeedController extends ChangeNotifier {
       _lastSkippedLow = 0;
       // 重装/首次启动本地游标被清空时，按当前时间随机跳过前 1~3 页，
       // 避免每次重装都从第一页拉到同一批默认视频。
-      final skipPages = (DateTime.now().millisecondsSinceEpoch ~/ 1000) % 5;
+      final skipPages = _skipOverride >= 0
+          ? _skipOverride
+          : (DateTime.now().microsecondsSinceEpoch ~/ 1000) % 6;
       // 推荐流 /tab/feed 的 refresh_index 从 1 顺序递增（跳页靠 skipPages 消耗前面的批次）。
       final baseRefresh = 1;
       var skipped = 0;
@@ -524,7 +549,7 @@ class FeedController extends ChangeNotifier {
       // 上次退出时的视频：找到它放第一位并记下进度，_applyFeed 里恢复 seek。
       final rId = settings.resumeId;
       final rPos = settings.resumePosMs;
-      if (!needBackfill && rId.isNotEmpty && rPos > 1000) {
+      if (!needBackfill && !_skipResumeOnce && rId.isNotEmpty && rPos > 1000) {
         FeedItem? target;
         for (final it in collected) {
           if (it.id == rId) {
@@ -588,6 +613,9 @@ class FeedController extends ChangeNotifier {
       'locs=${list2.take(6).map((e) => e.location).where((s) => s.isNotEmpty).join(" | ")}',
     );
     _index = 0;
+    _pendingJumpPage = 0;
+    _pendingJumpAnimate = false;
+    _jumpToken++;
     _feedLoading = false;
     _feedError = null;
     _hasFeed = true;
@@ -637,6 +665,7 @@ class FeedController extends ChangeNotifier {
     if (_loadingMore || !_hasFeed || !_feedHasMore) return;
     _loadingMore = true;
     final gen = _generation;
+    var recycle = false;
     try {
       _refreshIndex++;
       final page = await DouyinApi.fetchFeed(
@@ -677,15 +706,20 @@ class FeedController extends ChangeNotifier {
           await _loadMore(retries: 0, chain: chain + 1);
           return;
         }
-      } else if (_feedHasMore && retries < 8) {
+      } else if (_feedHasMore && retries < 4) {
         _loadingMore = false;
         await _loadMore(retries: retries + 1);
         return;
+      } else if (_feedHasMore && chain == 0 && retries >= 4) {
+        // 游标翻到尽头全是重复/空页：换一批新视频重新开始。
+        player.log('loadMore exhausted -> shuffle');
+        recycle = true;
       }
     } catch (e) {
       player.log('loadMore error: $e');
     } finally {
       _loadingMore = false;
+      if (recycle) unawaited(shuffleFeed());
     }
   }
 
@@ -730,6 +764,9 @@ class FeedController extends ChangeNotifier {
     for (final h in old) {
       player.dispose(h.playerId);
     }
+    final ga = _galleryAudio;
+    _galleryAudio = null;
+    if (ga != null) player.dispose(ga.playerId);
   }
 
   // ---------------- 播放器窗口管理 ----------------
@@ -799,6 +836,43 @@ class FeedController extends ChangeNotifier {
       } else if (isCurrent && playCurrent) {
         await player.play(handle.playerId);
       }
+    }
+    await _syncGalleryAudio();
+  }
+
+  /// 图集背景音乐：当前是图集且有 musicUrl 时用独立播放器循环播放；否则释放。
+  Future<void> _syncGalleryAudio() async {
+    final need = _hasFeed &&
+        _items.isNotEmpty &&
+        _items[_index].isGallery &&
+        _items[_index].musicUrl.isNotEmpty;
+    if (!need) {
+      final h = _galleryAudio;
+      _galleryAudio = null;
+      if (h != null) await player.dispose(h.playerId);
+      return;
+    }
+    final url = _items[_index].musicUrl;
+    var h = _galleryAudio;
+    if (h == null) {
+      final res = await player.create();
+      if (res == null) return;
+      h = _PlayerHandle(
+        playerId: (res['playerId'] as num).toInt(),
+        textureId: (res['textureId'] as num).toInt(),
+      );
+      _galleryAudio = h;
+    }
+    if (h.preparedUrl != url) {
+      h.preparedUrl = url;
+      await player.setLoop(h.playerId, true);
+      await player.prepare(h.playerId, url, autoPlay: !_paused, videoWidth: 0, videoHeight: 0);
+      await player.setSpeed(h.playerId, settings.playbackSpeed);
+      player.log('gallery music on id=${h.playerId} url=${url.length > 60 ? url.substring(0, 60) : url}');
+    } else if (_paused) {
+      await player.pause(h.playerId);
+    } else {
+      await player.play(h.playerId);
     }
   }
 
@@ -921,6 +995,14 @@ class FeedController extends ChangeNotifier {
     _pausedBySystem = false;
     _paused = !_paused;
     notifyListeners();
+    final ga = _galleryAudio;
+    if (ga != null) {
+      if (_paused) {
+        await player.pause(ga.playerId);
+      } else {
+        await player.play(ga.playerId);
+      }
+    }
     if (playerId == null) return;
     if (_paused) {
       await player.pause(playerId);
@@ -937,6 +1019,8 @@ class FeedController extends ChangeNotifier {
     notifyListeners();
     final playerId = _currentPlayerId;
     if (playerId != null) await player.pause(playerId);
+    final ga = _galleryAudio;
+    if (ga != null) await player.pause(ga.playerId);
   }
 
   /// 清除「系统暂停」标记（例如用户主动关掉悬浮小窗），返回 App 后保持暂停。
@@ -951,6 +1035,8 @@ class FeedController extends ChangeNotifier {
     notifyListeners();
     final playerId = _currentPlayerId;
     if (playerId != null) await player.play(playerId);
+    final ga = _galleryAudio;
+    if (ga != null) await player.play(ga.playerId);
   }
 
   Future<void> retry() async {

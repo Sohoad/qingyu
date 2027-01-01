@@ -6,10 +6,13 @@ import android.os.Looper
 import android.util.Log
 import android.view.Surface
 import androidx.annotation.OptIn
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -45,6 +48,7 @@ class TextureVideoPlayer(
     private var surfaceWidth = 0
     private var surfaceHeight = 0
     private var disposed = false
+    private var currentUrl: String = ""
 
     private val httpDataSourceFactory = DefaultHttpDataSource.Factory()
         .setTransferListener(bandwidthMeter.transferListener)
@@ -148,11 +152,57 @@ class TextureVideoPlayer(
             Log.w("qingyuPlayer", "setCallback failed: ${t.message}")
         }
         player.addListener(listener)
+        // 诊断：记录选中音视频解码格式与首帧渲染，用于排查“有声音没画面”。
+        try {
+            player.addAnalyticsListener(object : AnalyticsListener {
+                override fun onVideoInputFormatChanged(
+                    eventTime: AnalyticsListener.EventTime,
+                    format: Format,
+                    decoderReuseEvaluation: DecoderReuseEvaluation?,
+                ) {
+                    Log.i(
+                        "qingyuPlayer",
+                        "videoFormat id=$playerId mime=${format.sampleMimeType} codec=${format.codecs} " +
+                            "${format.width}x${format.height} fps=${format.frameRate} bw=${format.bitrate} color=${format.colorInfo?.colorSpace}",
+                    )
+                }
+
+                override fun onAudioInputFormatChanged(
+                    eventTime: AnalyticsListener.EventTime,
+                    format: Format,
+                    decoderReuseEvaluation: DecoderReuseEvaluation?,
+                ) {
+                    Log.i("qingyuPlayer", "audioFormat id=$playerId mime=${format.sampleMimeType} codec=${format.codecs}")
+                }
+
+                override fun onRenderedFirstFrame(
+                    eventTime: AnalyticsListener.EventTime,
+                    output: Any,
+                    renderTimeMs: Long,
+                ) {
+                    Log.i("qingyuPlayer", "firstFrame id=$playerId at=${eventTime.realtimeMs}")
+                }
+            })
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun currentPositionMs(): Long = try {
+        player.currentPosition.coerceAtLeast(0L)
+    } catch (_: Throwable) {
+        0L
+    }
+
+    fun isPlayingNow(): Boolean = try {
+        player.isPlaying
+    } catch (_: Throwable) {
+        false
     }
 
     /** 预加载或播放：autoPlay=false 时 prepare 后停在首帧等待 play()。 */
     fun prepare(url: String, autoPlay: Boolean, widthHint: Int, heightHint: Int) {
         hasMedia = true
+        currentUrl = url
         if (widthHint > 0 && heightHint > 0) {
             videoWidth = widthHint
             videoHeight = heightHint
@@ -160,6 +210,12 @@ class TextureVideoPlayer(
         } else if (surfaceWidth == 0) {
             applySurfaceSize(720, 1280)
         }
+        // 每次准备新媒体都强制重新绑定视频表面：避免复用播放器时旧表面失效出现“有声音没画面”。
+        try {
+            player.clearVideoSurface()
+        } catch (_: Throwable) {
+        }
+        surface = null
         attachSurface()
         player.setMediaItem(MediaItem.fromUri(url))
         player.prepare()
@@ -206,6 +262,8 @@ class TextureVideoPlayer(
         } catch (t: Throwable) {
             Log.w("qingyuPlayer", "setSize failed: ${t.message}")
         }
+        // 纹理尺寸变化后表面可能被重建：强制重新绑一次，避免画面不渲染（只剩声音）。
+        surface = null
         attachSurface()
     }
 

@@ -56,6 +56,7 @@ class FeedItem {
     this.createTime = 0,
     this.location = '',
     this.images = const <String>[],
+    this.musicUrl = '',
   });
 
   final String id;
@@ -88,6 +89,9 @@ class FeedItem {
 
   /// 图集（图文）图片地址列表；非空表示这条是图集而不是视频。
   final List<String> images;
+
+  /// 背景音乐播放地址（图集帖用）。
+  final String musicUrl;
 
   bool get isGallery => images.isNotEmpty;
 
@@ -125,6 +129,7 @@ extension FeedItemJson on FeedItem {
         'createTime': createTime,
         'location': location,
         'images': images,
+        'musicUrl': musicUrl,
         'accent': accent.toARGB32(),
       };
 }
@@ -163,6 +168,7 @@ FeedItem? feedItemFromJson(Map<String, dynamic> m) {
     images: (m['images'] is List)
         ? (m['images'] as List).whereType<String>().toList()
         : const <String>[],
+    musicUrl: '${m['musicUrl'] ?? ''}',
   );
 }
 

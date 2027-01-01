@@ -110,11 +110,17 @@ class DouyinClient(context: Context) {
             URLEncoder.encode(k, "UTF-8") + "=" + URLEncoder.encode(v, "UTF-8")
         }
 
+    @Volatile
+    private var lastBootstrapMs = 0L
+
     private fun bootstrapCookiesIfNeeded() {
         // 需要 ttwid + Uifid（aweme/detail 这类接口缺 Uifid 会被 Argus 拦成 403）。
         val cm = cookieMap()
         val hasUifid = cm.containsKey("UIFID") || cm.containsKey("UIFID_TEMP")
         if (cookie.contains("ttwid=") && hasUifid) return
+        val now = System.currentTimeMillis()
+        if (now - lastBootstrapMs < 60000L) return
+        lastBootstrapMs = now
         try {
             val map = cookieMap()
             if (!map.containsKey("fpk1")) {
@@ -480,8 +486,23 @@ class DouyinClient(context: Context) {
                     "https://www.douyin.com/follow",
                     params,
                     "follow",
-                ) { res ->
+                ) follow@{ res ->
                     val body = res.getOrNull()
+                    val trimmed = body?.trim() ?: ""
+                    if (trimmed.startsWith("blocked")) {
+                        log("follow blocked login=${hasLogin()} uifid=${cookieMap().containsKey("UIFID")}")
+                        callback(
+                            Result.failure(
+                                IllegalStateException(
+                                    if (hasLogin())
+                                        "抖音拒绝了本次请求（Cookie 可能已失效或缺少 UIFID）：请到「设置 → 抖音登录」重新登录一次。"
+                                    else
+                                        "尚未登录抖音：请点下方「填写 Cookie」→「抖音网页登录」，登录后再刷推荐流。",
+                                ),
+                            ),
+                        )
+                        return@follow
+                    }
                     var hasData = 0
                     if (body != null) {
                         logFeedStats("follow", body)

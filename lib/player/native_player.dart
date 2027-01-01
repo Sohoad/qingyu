@@ -195,6 +195,37 @@ class NativeVideoPlayer {
     } catch (_) {}
   }
 
+  /// 悬浮小窗当前是否已经显示。
+  Future<bool> isMiniPlayerShown() async {
+    try {
+      return (await _methods.invokeMethod<bool>('isMiniPlayerShown')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 开关「后台悬浮小窗」设置（原生 onPause 秒弹小窗用）。
+  Future<void> setMiniEnabled(bool enabled) async {
+    try {
+      await _methods.invokeMethod<void>('setMiniEnabled', {'enabled': enabled});
+    } catch (_) {}
+  }
+
+  /// 缓存小窗播放列表/循环/宽高比：退后台时原生直接用它秒弹小窗，不等 Dart 异步。
+  Future<void> updateMiniSource({
+    required List<Map<String, String>> items,
+    required bool loop,
+    required double aspect,
+  }) async {
+    try {
+      await _methods.invokeMethod<void>('updateMiniSource', {
+        'items': items,
+        'loop': loop,
+        'aspect': aspect,
+      });
+    } catch (_) {}
+  }
+
   /// 原生 logcat 打点（tag qingyuFeed），release 包也能看到。
   void log(String message) {
     _methods.invokeMethod<void>('log', {'message': message}).catchError((_) {});

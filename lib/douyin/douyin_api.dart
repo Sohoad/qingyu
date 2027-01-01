@@ -510,6 +510,7 @@ class DouyinApi {
       createTime: _intOf(m['create_time']),
       location: location,
       images: images,
+      musicUrl: _pickPlayUrl(music['play_url']),
       width: _intOf(video['width']),
       height: _intOf(video['height']),
     );
