@@ -78,6 +78,7 @@ class FeedController extends ChangeNotifier {
   final Map<String, Duration> _positions = <String, Duration>{};
   double _tempSpeed = 0;
   bool _loggedIn = false;
+  int _galleryIndex = 0;
   String _pendingResumeId = '';
   int _pendingResumePosMs = 0;
   int _lastResumeSave = 0;
@@ -106,8 +107,27 @@ class FeedController extends ChangeNotifier {
   bool get hasFeed => _hasFeed;
   String? get error => _error;
   String? get feedError => _feedError;
-  Duration get position => _position;
-  Duration get duration => _duration;
+  /// 当前是否是图集（图文）视频：进度条/位置按每张图 4 秒折算到 0..count*4s。
+  bool get isGallery =>
+      hasFeed && _items.isNotEmpty && _items[_index].isGallery;
+
+  int get galleryIndex => _galleryIndex;
+
+  void setGalleryIndex(int i) {
+    if (!isGallery) return;
+    final n = _items[_index].images.length;
+    final v = i.clamp(0, n - 1);
+    if (v == _galleryIndex) return;
+    _galleryIndex = v;
+    notifyListeners();
+  }
+
+  Duration get position => isGallery
+      ? Duration(milliseconds: 4000 * _galleryIndex)
+      : _position;
+  Duration get duration => isGallery
+      ? Duration(milliseconds: 4000 * _items[_index].images.length)
+      : _duration;
   VideoScaleMode get scaleMode => settings.scaleMode;
   VideoQuality get quality => settings.quality;
 
@@ -210,6 +230,7 @@ class FeedController extends ChangeNotifier {
       hasFeed && _items.isNotEmpty ? (_danmaku[current.id] ?? const <DanmakuItem>[]) : const <DanmakuItem>[];
 
   String _urlForItem(FeedItem item) {
+    if (item.isGallery) return '';
     final q = settings.quality;
     if (q == VideoQuality.auto) {
       if (settings.autoMaxQuality) return item.bestQualityUrl;
@@ -528,6 +549,7 @@ class FeedController extends ChangeNotifier {
     _disposeAllPlayers();
     _refreshIndex = 1;
     _positions.clear();
+    _galleryIndex = 0;
     _tempSpeed = 0;
     final incoming = list;
     _seenIds
@@ -555,6 +577,12 @@ class FeedController extends ChangeNotifier {
     _duration = Duration.zero;
     notifyListeners();
     await _syncWindow(playCurrent: true);
+    if (current.isGallery) {
+      // 图集没有播放器事件，直接结束缓冲态。
+      _buffering = false;
+      _error = null;
+      notifyListeners();
+    }
     unawaited(_ensureDanmaku(current));
     // 恢复上次退出时的播放进度（准备完成后 seek 到记录的位置）。
     if (_pendingResumeId.isNotEmpty && current.id == _pendingResumeId) {
@@ -697,6 +725,8 @@ class FeedController extends ChangeNotifier {
       if (h != null) player.dispose(h.playerId);
     }
     for (final i in window) {
+      // 图集没有视频流，不创建播放器。
+      if (_items[i].isGallery) continue;
       var handle = _players[i];
       if (handle == null) {
         if (_creating.contains(i)) continue;
@@ -768,6 +798,7 @@ class FeedController extends ChangeNotifier {
       await player.pause(old.playerId);
     }
     _index = index;
+    _galleryIndex = 0;
     _endingHandled = false;
     _zoomLocked = false;
     _paused = false;
@@ -778,6 +809,11 @@ class FeedController extends ChangeNotifier {
     _duration = Duration.zero;
     notifyListeners();
     await _syncWindow(playCurrent: true);
+    if (current.isGallery) {
+      _buffering = false;
+      _error = null;
+      notifyListeners();
+    }
     // 切回之前看过的视频：接着上次的位置播（而不是从头）。
     final saved = _positions[current.id];
     final curHandle = _players[_index];
@@ -898,6 +934,17 @@ class FeedController extends ChangeNotifier {
 
   /// 拖动进度条（暂停中）：把目标时间下发给当前播放器，画面实时跟到该帧。
   Future<void> seekTo(Duration position) async {
+    if (isGallery) {
+      // 图集：进度条按每张 4 秒折算，拖动即切到对应那张图。
+      final n = _items[_index].images.length;
+      if (n <= 0) return;
+      final idx = (position.inMilliseconds / 4000).round().clamp(0, n - 1);
+      if (idx != _galleryIndex) {
+        _galleryIndex = idx;
+        notifyListeners();
+      }
+      return;
+    }
     final playerId = _currentPlayerId;
     if (playerId == null) return;
     var ms = position.inMilliseconds;
@@ -993,6 +1040,7 @@ class FeedController extends ChangeNotifier {
 
   /// 拉当前视频的弹幕（带缓存），拿到后通知刷新。
   Future<void> _ensureDanmaku(FeedItem item) async {
+    if (item.isGallery) return;
     if (_danmaku.containsKey(item.id) || _danmakuLoading.contains(item.id)) return;
     _danmakuLoading.add(item.id);
     var list = await DouyinApi.fetchDanmaku(

@@ -55,6 +55,7 @@ class FeedItem {
     this.bestUrl = '',
     this.createTime = 0,
     this.location = '',
+    this.images = const <String>[],
   });
 
   final String id;
@@ -84,6 +85,11 @@ class FeedItem {
   /// 视频发布时间（unix 秒）与发布地点（poi 省市 + 地点名，可能为空）。
   final int createTime;
   final String location;
+
+  /// 图集（图文）图片地址列表；非空表示这条是图集而不是视频。
+  final List<String> images;
+
+  bool get isGallery => images.isNotEmpty;
 
   String get bestQualityUrl {
     if (bestUrl.isNotEmpty) return bestUrl;
@@ -118,6 +124,7 @@ extension FeedItemJson on FeedItem {
         'bestUrl': bestUrl,
         'createTime': createTime,
         'location': location,
+        'images': images,
         'accent': accent.toARGB32(),
       };
 }
@@ -153,6 +160,9 @@ FeedItem? feedItemFromJson(Map<String, dynamic> m) {
     bestUrl: '${m['bestUrl'] ?? ''}',
     createTime: (m['createTime'] as num?)?.toInt() ?? 0,
     location: '${m['location'] ?? ''}',
+    images: (m['images'] is List)
+        ? (m['images'] as List).whereType<String>().toList()
+        : const <String>[],
   );
 }
 

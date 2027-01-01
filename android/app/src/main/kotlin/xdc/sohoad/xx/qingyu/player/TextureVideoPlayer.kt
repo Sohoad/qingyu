@@ -12,9 +12,12 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.BandwidthMeter
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import io.flutter.view.TextureRegistry
 import kotlin.math.max
 import kotlin.math.min
@@ -56,8 +59,29 @@ class TextureVideoPlayer(
         )
         .setAllowCrossProtocolRedirects(true)
 
-    private val player: ExoPlayer = ExoPlayer.Builder(context)
+    // 高码率/高帧率/HDR/Dolby Vision 支持：解码失败自动回退其它解码器、放开码率/分辨率上限、加大缓冲。
+    private val renderersFactory = DefaultRenderersFactory(context)
+        .setEnableDecoderFallback(true)
+        .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+
+    private val loadControl = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(20000, 80000, 3000, 6000)
+        .setPrioritizeTimeOverSizeThresholds(true)
+        .build()
+
+    private val trackSelector = DefaultTrackSelector(context).apply {
+        setParameters(
+            buildUponParameters()
+                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                .setMaxVideoBitrate(Int.MAX_VALUE)
+                .setAllowVideoMixedMimeTypeAdaptiveness(true),
+        )
+    }
+
+    private val player: ExoPlayer = ExoPlayer.Builder(context, renderersFactory)
         .setMediaSourceFactory(DefaultMediaSourceFactory(httpDataSourceFactory))
+        .setLoadControl(loadControl)
+        .setTrackSelector(trackSelector)
         .build()
         .apply {
             repeatMode = Player.REPEAT_MODE_ONE

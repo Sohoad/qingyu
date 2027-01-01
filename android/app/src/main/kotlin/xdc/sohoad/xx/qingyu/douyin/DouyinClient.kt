@@ -425,6 +425,7 @@ class DouyinClient(context: Context) {
             }
             var portrait = 0
             var measured = 0
+            var galleries = 0
             val dims = ArrayList<String>()
             var rawAd = 0
             var isAds = 0
@@ -437,6 +438,8 @@ class DouyinClient(context: Context) {
             for (aw in awemes) {
                 aw.optJSONObject("statistics")?.let { likes.add(it.optInt("digg_count")) }
                 if (ids.size < 6) ids.add(aw.optString("aweme_id"))
+                val imgArr = aw.optJSONArray("images")
+                if (imgArr != null && imgArr.length() > 0) galleries++
                 val v = aw.optJSONObject("video")
                 if (v != null) {
                     val w = v.optInt("width")
@@ -459,7 +462,7 @@ class DouyinClient(context: Context) {
                 types.add(aw.optString("aweme_type"))
             }
             log(
-                "$tag stats videos=${awemes.size} measured=$measured portrait=$portrait " +
+                "$tag stats videos=${awemes.size} galleries=$galleries measured=$measured portrait=$portrait " +
                     "cursor=${root.optString("cursor")} hasMore=${root.optInt("has_more")} dims=$dims",
             )
             val adSamples = ArrayList<String>()

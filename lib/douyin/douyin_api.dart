@@ -389,7 +389,9 @@ class DouyinApi {
     final stats = _map(m['statistics']);
     final music = _map(m['music']);
     final video = _map(m['video']);
-    if (video.isEmpty) return null;
+    // 图集（图文）没有可播视频；有 images 也行。
+    final images = _parseAwemeImages(m);
+    if (video.isEmpty && images.isEmpty) return null;
 
     final qualityUrls = <String, String>{};
     final classBestRate = <String, int>{};
@@ -448,7 +450,7 @@ class DouyinApi {
     }
     var defaultUrl = _pickPlayUrl(video['play_addr']);
     if (defaultUrl.isEmpty) defaultUrl = bestUrl;
-    if (defaultUrl.isEmpty) return null;
+    if (defaultUrl.isEmpty && images.isEmpty) return null;
 
     final comments = <FeedComment>[];
     final accent = _accentFor(id);
@@ -503,12 +505,31 @@ class DouyinApi {
       bestUrl: bestUrl,
       createTime: _intOf(m['create_time']),
       location: location,
+      images: images,
       width: _intOf(video['width']),
       height: _intOf(video['height']),
     );
   }
 
   /// 广告/推广标记判断。
+  /// 图集：images 数组里每张图取最佳地址（url_list / download_url_list 等）。
+  static List<String> _parseAwemeImages(Map<String, dynamic> m) {
+    final raw = m['images'];
+    final out = <String>[];
+    if (raw is! List) return out;
+    for (final e in raw) {
+      if (e is String && e.startsWith('http')) {
+        out.add(e);
+        continue;
+      }
+      if (e is Map) {
+        final u = _firstUrl(e);
+        if (u.isNotEmpty) out.add(u);
+      }
+    }
+    return out;
+  }
+
   static bool _isAd(Map<String, dynamic> m) {
     bool truthy(Object? v) => v == true || v == 1 || v == '1';
     if (truthy(m['is_ads']) || truthy(m['is_ad'])) return true;

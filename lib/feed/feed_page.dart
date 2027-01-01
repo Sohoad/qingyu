@@ -1069,18 +1069,27 @@ class _FeedPageLayerState extends State<_FeedPageLayer> {
           return Stack(
             fit: StackFit.expand,
             children: [
-              ClipRect(
-                child: Transform(
-                  transform: matrix,
-                  alignment: Alignment.topLeft,
-                  child: _VideoSurface(
+              if (widget.item.isGallery)
+                ClipRect(
+                  child: _GalleryView(
                     controller: controller,
-                    index: widget.index,
-                    fitOverride: pushUp ? BoxFit.contain : null,
+                    item: widget.item,
+                    isCurrent: _isCurrent,
+                  ),
+                )
+              else
+                ClipRect(
+                  child: Transform(
+                    transform: matrix,
+                    alignment: Alignment.topLeft,
+                    child: _VideoSurface(
+                      controller: controller,
+                      index: widget.index,
+                      fitOverride: pushUp ? BoxFit.contain : null,
+                    ),
                   ),
                 ),
-              ),
-              if (_isCurrent)
+              if (_isCurrent && !widget.item.isGallery)
                 Positioned.fill(
                   child: _DanmakuOverlay(
                     controller: controller,
@@ -1088,7 +1097,7 @@ class _FeedPageLayerState extends State<_FeedPageLayer> {
                   ),
                 ),
               GestureDetector(
-                behavior: HitTestBehavior.opaque,
+                behavior: HitTestBehavior.translucent,
                 onTap: controller.togglePause,
                 onLongPressStart: (d) {
                   final w = constraints.maxWidth;
@@ -1218,6 +1227,180 @@ class _FeedPageLayerState extends State<_FeedPageLayer> {
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+/// 图集（图文）视图：全屏图片 + 左右滑动切换 + 每 4 秒自动下一张（与进度条 4s/张 映射一致）。
+class _GalleryView extends StatefulWidget {
+  const _GalleryView({
+    required this.controller,
+    required this.item,
+    required this.isCurrent,
+  });
+
+  final FeedController controller;
+  final FeedItem item;
+  final bool isCurrent;
+
+  @override
+  State<_GalleryView> createState() => _GalleryViewState();
+}
+
+class _GalleryViewState extends State<_GalleryView> {
+  late final PageController _pageController;
+  late int _page;
+  Timer? _timer;
+  int _accumMs = 0;
+
+  int get _count => widget.item.images.length;
+
+  @override
+  void initState() {
+    super.initState();
+    _page = widget.controller.galleryIndex.clamp(0, _count - 1).toInt();
+    _pageController = PageController(initialPage: _page);
+    widget.controller.addListener(_onController);
+    _timer = Timer.periodic(const Duration(milliseconds: 200), _tick);
+  }
+
+  @override
+  void didUpdateWidget(covariant _GalleryView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isCurrent != widget.isCurrent) {
+      _accumMs = 0;
+      if (widget.isCurrent) _syncFromController();
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    widget.controller.removeListener(_onController);
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  void _syncFromController() {
+    final idx = widget.controller.galleryIndex.clamp(0, _count - 1).toInt();
+    if (idx != _page) {
+      _page = idx;
+      _accumMs = 0;
+      if (_pageController.hasClients) _pageController.jumpToPage(idx);
+    }
+  }
+
+  void _onController() {
+    if (!mounted) return;
+    if (!widget.isCurrent) return;
+    // 进度条拖动/跳转：controller.galleryIndex 变化时把页面同步过去。
+    _syncFromController();
+  }
+
+  void _onPageChanged(int i) {
+    _page = i;
+    _accumMs = 0;
+    widget.controller.setGalleryIndex(i);
+    if (mounted) setState(() {});
+  }
+
+  void _tick(Timer _) {
+    if (!mounted) return;
+    final c = widget.controller;
+    if (!widget.isCurrent || c.paused || c.commentsOpen || _count <= 1) return;
+    _accumMs += 200;
+    if (_accumMs < 4000) return;
+    _accumMs = 0;
+    var next = _page + 1;
+    if (next >= _count) {
+      if (!c.looping) return;
+      next = 0;
+    }
+    if (_pageController.hasClients) {
+      _pageController.animateToPage(
+        next,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final images = widget.item.images;
+    return ColoredBox(
+      color: Colors.black,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          PageView.builder(
+            controller: _pageController,
+            itemCount: images.length,
+            onPageChanged: _onPageChanged,
+            itemBuilder: (context, i) => _GalleryImage(url: images[i]),
+          ),
+          if (images.length > 1)
+            Positioned(
+              top: MediaQuery.paddingOf(context).top + 54,
+              right: 12,
+              child: IgnorePointer(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Text(
+                    '${_page + 1}/${images.length}',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 图集里的单张图片：全屏 contain，带抖音 Referer 头（CDN 防盗链）。
+class _GalleryImage extends StatelessWidget {
+  const _GalleryImage({required this.url});
+
+  final String url;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Image.network(
+        url,
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        headers: const {
+          'Referer': 'https://www.douyin.com/',
+          'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36',
+        },
+        loadingBuilder: (context, child, progress) => progress == null
+            ? child
+            : const Center(
+                child: SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.4,
+                    color: Colors.white70,
+                  ),
+                ),
+              ),
+        errorBuilder: (context, error, stack) => const Center(
+          child: Icon(Icons.broken_image_outlined, color: Colors.white38, size: 42),
+        ),
       ),
     );
   }
