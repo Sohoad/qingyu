@@ -17,6 +17,7 @@ class EmojiCatalog extends ChangeNotifier {
   DateTime? _loadedAt;
   bool _loading = false;
   bool _loadedOnce = false;
+  bool _warmed = false;
 
   bool get hasStickers => _urls.isNotEmpty;
   int get count => _urls.length;
@@ -36,7 +37,15 @@ class EmojiCatalog extends ChangeNotifier {
         final n = _parse(raw);
         _loadedAt = DateTime.now();
         _loadedOnce = true;
-        debugPrint('EmojiCatalog loaded n=$n total=${_urls.length}');
+        final first = _urls.isEmpty
+            ? ''
+            : '${_urls.keys.first}=${_urls.values.first.length > 150 ? _urls.values.first.substring(0, 150) : _urls.values.first}';
+        debugPrint('EmojiCatalog loaded n=$n total=${_urls.length} sample=$first');
+        if (!_warmed && _urls.isNotEmpty) {
+          _warmed = true;
+          // 启动时预下载一张验证贴纸链路（结果会打 emojiImg 日志）。
+          loadEmojiImage(_urls.values.first);
+        }
         if (n > 0) notifyListeners();
       }
     } catch (_) {
@@ -114,6 +123,13 @@ class EmojiCatalog extends ChangeNotifier {
   }
 }
 
+int _emojiImgLog = 0;
+void _emojiImgDebug(String msg) {
+  if (_emojiImgLog >= 6) return;
+  _emojiImgLog++;
+  debugPrint('emojiImg $msg');
+}
+
 final Map<String, Uint8List> _emojiImageCache = <String, Uint8List>{};
 final Map<String, Future<Uint8List?>> _emojiImageTasks =
     <String, Future<Uint8List?>>{};
@@ -138,12 +154,18 @@ Future<Uint8List?> loadEmojiImage(String url) {
             '(KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36',
       );
       final res = await req.close();
-      if (res.statusCode != 200) return null;
+      if (res.statusCode != 200) {
+        _emojiImgDebug('http=${res.statusCode} url=${url.substring(0, url.length > 110 ? 110 : url.length)}');
+        return null;
+      }
       final bytes = await consolidateHttpClientResponseBytes(res);
       if (bytes.isEmpty) return null;
       _emojiImageCache[url] = bytes;
+      _emojiImgDebug('ok len=${bytes.length}');
       return bytes;
-    } catch (_) {
+    } catch (e) {
+      _emojiImgDebug('err ${e.toString().length > 90 ? e.toString().substring(0, 90) : e}')
+      ;
       return null;
     } finally {
       client?.close(force: true);

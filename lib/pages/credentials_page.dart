@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../douyin/douyin_api.dart';
+import '../widgets/top_toast.dart';
 
 /// 抖音网页版 Cookie 填写页（对应 myDV 的 Cookie 注入）。
 class CredentialsPage extends StatefulWidget {
@@ -39,6 +40,24 @@ class _CredentialsPageState extends State<CredentialsPage> {
     super.dispose();
   }
 
+  Future<void> _loginWeb() async {
+    setState(() => _saving = true);
+    final cookie = await DouyinApi.loginWeb();
+    if (!mounted) return;
+    if (cookie == null || cookie.isEmpty) {
+      setState(() => _saving = false);
+      showTopToast(context, '未完成登录');
+      return;
+    }
+    _cookieController.text = cookie;
+    try {
+      await DouyinApi.setCookie(cookie);
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => _saving = false);
+    showTopToast(context, '登录成功，Cookie 已保存');
+  }
+
   Future<void> _save() async {
     setState(() => _saving = true);
     try {
@@ -48,9 +67,7 @@ class _CredentialsPageState extends State<CredentialsPage> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _saving = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('保存失败: $e')),
-      );
+      showTopToast(context, '保存失败: $e');
     }
   }
 
@@ -84,8 +101,15 @@ class _CredentialsPageState extends State<CredentialsPage> {
                 ),
                 const SizedBox(height: 16),
                 FilledButton(
+                  onPressed: _saving ? null : _loginWeb,
+                  child: const Text('抖音网页登录（扫码 / 验证码）'),
+                ),
+                const SizedBox(height: 8),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF2C3040)),
                   onPressed: _saving ? null : _save,
-                  child: Text(_saving ? '保存中…' : '保存并重试加载'),
+                  child: Text(_saving ? '保存中…' : '保存并继续使用填写的 Cookie'),
                 ),
                 const SizedBox(height: 8),
                 TextButton(

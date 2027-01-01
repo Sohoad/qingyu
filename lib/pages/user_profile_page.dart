@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../feed/feed_item.dart';
+import '../widgets/top_toast.dart';
 
 /// 作者主页（演示数据版）：头图、头像、昵称、抖音号、简介、数据、作品列表。
 class UserProfilePage extends StatelessWidget {
@@ -28,13 +29,8 @@ class UserProfilePage extends StatelessWidget {
                     ClipboardData(text: '${item.author}（抖音号 ${item.id}）'),
                   );
                   if (!context.mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('主页信息已复制'),
-                      duration: Duration(seconds: 1),
-                      behavior: SnackBarBehavior.floating,
-                    ),
-                  );
+                  showTopToast(context, '主页信息已复制',
+                      duration: const Duration(seconds: 1));
                 },
               ),
             ],

@@ -78,7 +78,9 @@ class SettingsController extends ChangeNotifier {
             (_prefs.getDouble(_playbackSpeedKey) ?? 1.0).clamp(0.25, 4.0),
         _feedCursor = _prefs.getString(_feedCursorKey) ?? '0',
         _controlStyles = _loadControlStyles(_prefs.getString(_controlStylesKey)),
-        _disclaimerAccepted = _prefs.getBool(_disclaimerKey) ?? false;
+        _disclaimerAccepted = _prefs.getBool(_disclaimerKey) ?? false,
+        _resumeId = _prefs.getString(_resumeIdKey) ?? '',
+        _resumePosMs = _prefs.getInt(_resumePosKey) ?? 0;
 
   static const String _scaleKey = 'video_scale_mode';
   static const String _qualityKey = 'video_quality';
@@ -97,6 +99,8 @@ class SettingsController extends ChangeNotifier {
   static const String _feedCursorKey = 'feed_cursor_v1';
   static const String _controlStylesKey = 'control_styles_v1';
   static const String _disclaimerKey = 'disclaimer_accepted_v1';
+  static const String _resumeIdKey = 'resume_play_id_v1';
+  static const String _resumePosKey = 'resume_play_pos_ms_v1';
 
   /// 默认播放倍率的常规档位（显示两位小数）。
   static const List<double> playbackSpeedOptions = <double>[
@@ -130,6 +134,8 @@ class SettingsController extends ChangeNotifier {
   String _feedCursor;
   Map<String, ControlStyle> _controlStyles;
   bool _disclaimerAccepted;
+  String _resumeId;
+  int _resumePosMs;
 
   VideoScaleMode get scaleMode => _scaleMode;
   VideoQuality get quality => _quality;
@@ -164,6 +170,19 @@ class SettingsController extends ChangeNotifier {
 
   /// 首次启动的免责声明是否已阅读并同意（同意后不再弹）。
   bool get disclaimerAccepted => _disclaimerAccepted;
+
+  /// 上次播放的视频 id 与进度（关闭 App 再打开接着播）。
+  String get resumeId => _resumeId;
+  int get resumePosMs => _resumePosMs;
+
+  Future<void> setResumeState(String id, int posMs) async {
+    if (id.isEmpty) return;
+    if (id == _resumeId && (posMs - _resumePosMs).abs() < 300) return;
+    _resumeId = id;
+    _resumePosMs = posMs < 0 ? 0 : posMs;
+    await _prefs.setString(_resumeIdKey, _resumeId);
+    await _prefs.setInt(_resumePosKey, _resumePosMs);
+  }
 
   Future<void> acceptDisclaimer() async {
     if (_disclaimerAccepted) return;

@@ -39,6 +39,24 @@ class DouyinApi {
   static Future<String> getCookie() async =>
       (await _channel.invokeMethod<String>('getCookie')) ?? '';
 
+  /// 是否已登录（Cookie 里有 sessionid / sid_tt）。
+  static Future<bool> hasLogin() async {
+    try {
+      return (await _channel.invokeMethod<bool>('hasLogin')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 打开抖音网页登录窗口（扫码/验证码），登录成功后返回完整 Cookie 字符串。
+  static Future<String?> loginWeb() async {
+    try {
+      return await _channel.invokeMethod<String>('loginWeb');
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<FeedPage> fetchFeed({
     int count = 18,
     int refreshIndex = 1,
@@ -236,6 +254,8 @@ class DouyinApi {
     return '';
   }
 
+  static bool _loggedCommentImages = false;
+
   /// 评论图片：image_list / images / image_list_v2 里的第一张可用地址。
   static List<String> _commentImages(Map m) {
     final out = <String>[];
@@ -252,6 +272,11 @@ class DouyinApi {
           if (u.isNotEmpty) out.add(u);
         }
       }
+    }
+    if (out.isNotEmpty && !_loggedCommentImages) {
+      _loggedCommentImages = true;
+      // ignore: avoid_print
+      print('commentImages n=${out.length} first=${out.first.length > 120 ? out.first.substring(0, 120) : out.first}');
     }
     return out;
   }
@@ -559,11 +584,15 @@ class DouyinApi {
   }
 
   static String _firstUrl(Object? addr) {
+    if (addr is String) return addr.startsWith('http') ? addr : '';
     if (addr is! Map) return '';
-    final list = addr['url_list'];
-    if (list is List) {
-      for (final u in list) {
-        if (u is String && u.isNotEmpty) return u;
+    for (final k in ['url_list', 'download_url_list', 'url', 'origin_url', 'uri']) {
+      final v = addr[k];
+      if (v is String && v.startsWith('http')) return v;
+      if (v is List) {
+        for (final u in v) {
+          if (u is String && u.startsWith('http')) return u;
+        }
       }
     }
     return '';

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../feed/feed_controller.dart';
 import '../feed/feed_item.dart';
+import '../widgets/top_toast.dart';
 
 /// 播放历史：记录播过的视频；点一条会先用详情接口拿新鲜播放地址再播。
 /// 最多保留 200 条、超过 14 天的自动清掉；也可以在这里手动清空。
@@ -24,12 +25,7 @@ class _HistoryPageState extends State<HistoryPage> {
     if (!mounted) return;
     setState(() => _busy = false);
     if (error != null) {
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
-        ..showSnackBar(SnackBar(
-          content: Text(error),
-          behavior: SnackBarBehavior.floating,
-        ));
+      showTopToast(context, error);
       return;
     }
     Navigator.of(context).pop();

@@ -1,15 +1,32 @@
 package xdc.sohoad.xx.qingyu.douyin
 
-import android.content.Context
+import android.app.Activity
+import android.app.Dialog
+import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewGroup
+import android.view.Window
+import android.webkit.CookieManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.embedding.engine.plugins.activity.ActivityAware
+import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
-/** 抖音数据层桥：mydv/douyin（cookie 存取 + 推荐流拉取）。 */
-class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
+/** 抖音数据层桥：mydv/douyin（cookie 存取 + 推荐流拉取 + 网页登录）。 */
+class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware {
 
     private var channel: MethodChannel? = null
     private var client: DouyinClient? = null
+    private var activity: Activity? = null
+    private var loginDialog: Dialog? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         client = DouyinClient(binding.applicationContext)
@@ -32,6 +49,8 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 result.success(null)
             }
             "getCookie" -> result.success(c?.cookie ?: "")
+            "hasLogin" -> result.success(c?.hasLogin() ?: false)
+            "loginWeb" -> startLoginWeb(result)
             "fetchFeed" -> {
                 val count = call.argument<Int>("count") ?: 18
                 val refreshIndex = call.argument<Int>("refreshIndex") ?: 1
@@ -140,6 +159,115 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 result.success(null)
             }
             else -> result.notImplemented()
+        }
+    }
+
+    override fun onAttachedToActivity(binding: ActivityPluginBinding) {
+        activity = binding.activity
+    }
+
+    override fun onDetachedFromActivityForConfigChanges() {
+        activity = null
+    }
+
+    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
+        activity = binding.activity
+    }
+
+    override fun onDetachedFromActivity() {
+        activity = null
+        loginDialog?.dismiss()
+        loginDialog = null
+    }
+
+    /** 弹出全屏 WebView 加载抖音网页版登录（扫码 / 验证码），轮询 Cookie 直到拿到 sessionid。 */
+    private fun startLoginWeb(result: MethodChannel.Result) {
+        val act = activity
+        val cl = client
+        if (act == null || cl == null) {
+            result.error("NO_ACTIVITY", "没有可用界面", null)
+            return
+        }
+        if (loginDialog != null) {
+            result.error("BUSY", "登录窗口已打开", null)
+            return
+        }
+        act.runOnUiThread {
+            try {
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                val web = WebView(act)
+                cm.setAcceptThirdPartyCookies(web, true)
+                web.settings.javaScriptEnabled = true
+                web.settings.domStorageEnabled = true
+                web.webViewClient = WebViewClient()
+                val root = LinearLayout(act).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setBackgroundColor(Color.BLACK)
+                }
+                val bar = LinearLayout(act).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(28, 28, 20, 12)
+                }
+                val tip = TextView(act).apply {
+                    text = "登录抖音（扫码或手机号验证）"
+                    setTextColor(Color.WHITE)
+                    textSize = 16f
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val close = Button(act).apply {
+                    text = "关闭"
+                    setOnClickListener { loginDialog?.dismiss() }
+                }
+                bar.addView(tip)
+                bar.addView(close)
+                root.addView(bar)
+                root.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+                val dialog = Dialog(act, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen)
+                dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+                dialog.setContentView(root)
+                dialog.setCancelable(false)
+                loginDialog = dialog
+                var finished = false
+                val poll = object : Runnable {
+                    override fun run() {
+                        if (finished) return
+                        val cookie = cm.getCookie("https://www.douyin.com") ?: ""
+                        if (cookie.contains("sessionid=") || cookie.contains("sid_tt=")) {
+                            finished = true
+                            cm.flush()
+                            cl.cookie = cookie
+                            try {
+                                result.success(cookie)
+                            } catch (_: Throwable) {
+                            }
+                            dialog.dismiss()
+                            return
+                        }
+                        mainHandler.postDelayed(this, 1200)
+                    }
+                }
+                dialog.setOnDismissListener {
+                    if (loginDialog === dialog) loginDialog = null
+                    if (!finished) {
+                        finished = true
+                        try {
+                            result.error("LOGIN_CANCEL", "已取消登录", null)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    mainHandler.removeCallbacks(poll)
+                    try {
+                        web.destroy()
+                    } catch (_: Throwable) {
+                    }
+                }
+                dialog.show()
+                web.loadUrl("https://www.douyin.com/")
+                mainHandler.postDelayed(poll, 1500)
+            } catch (t: Throwable) {
+                result.error("LOGIN_FAILED", t.message ?: "打开登录页失败", null)
+            }
         }
     }
 

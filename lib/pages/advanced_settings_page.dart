@@ -7,6 +7,7 @@ import '../settings/settings_controller.dart';
 import '../widgets/ambient_backdrop.dart';
 import '../about_info.dart';
 import '../update/update_checker.dart';
+import '../widgets/top_toast.dart';
 import 'credentials_page.dart';
 
 /// 高级设置：清晰度策略、上下切换速度、弹幕、循环、账号、3×3 长按分区。
@@ -60,15 +61,7 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
     final forced = await _settings.setZoneAction(zone, chosen);
     if (!mounted) return;
     if (forced) {
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text('9 个分区里至少要有一个「设置」，已把左上角设为「设置」'),
-            duration: Duration(seconds: 2),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+      showTopToast(context, '9 个分区里至少要有一个「设置」，已把左上角设为「设置」');
     }
   }
 
@@ -161,17 +154,10 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
 
   /// 检查更新：走 GitHub Releases（github.com/<owner>/<repo>）。
   Future<void> _checkUpdate() async {
-    final messenger = ScaffoldMessenger.of(context);
-    messenger
-      ..clearSnackBars()
-      ..showSnackBar(const SnackBar(
-        content: Text('正在检查更新…'),
-        duration: Duration(seconds: 1),
-        behavior: SnackBarBehavior.floating,
-      ));
+    showTopToast(context, '正在检查更新…',
+        duration: const Duration(seconds: 1));
     final info = await fetchLatestRelease();
     if (!mounted) return;
-    messenger.clearSnackBars();
     if (info == null) {
       await _showInfoDialog('检查更新失败',
           '连不上 GitHub，或仓库 $kGithubOwner/$kGithubRepo 还没有发布 Release。');
@@ -480,6 +466,7 @@ class _AdvancedSettingsPageState extends State<AdvancedSettingsPage> {
                   final saved = await Navigator.of(context).push<bool>(
                     MaterialPageRoute<bool>(builder: (_) => const CredentialsPage()),
                   );
+                  await _controller.refreshLogin();
                   if (saved == true) {
                     await _controller.reloadFeed();
                   }

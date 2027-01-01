@@ -77,6 +77,21 @@ class FeedController extends ChangeNotifier {
   final Set<String> _watchedIds = <String>{};
   final Map<String, Duration> _positions = <String, Duration>{};
   double _tempSpeed = 0;
+  bool _loggedIn = false;
+  String _pendingResumeId = '';
+  int _pendingResumePosMs = 0;
+  int _lastResumeSave = 0;
+
+  /// 是否已登录抖音（没登录时点赞/评论/不感兴趣不可用）。
+  bool get loggedIn => _loggedIn;
+
+  Future<void> refreshLogin() async {
+    final v = await DouyinApi.hasLogin();
+    if (v != _loggedIn) {
+      _loggedIn = v;
+      notifyListeners();
+    }
+  }
 
   bool get hasDanmakuSupport => true;
 
@@ -268,16 +283,30 @@ class FeedController extends ChangeNotifier {
 
   /// 点赞：本地先切换，同时调抖音点赞接口（没登录/凭据时接口会被拒，本地状态保留）。
   Future<void> toggleLike(FeedItem item) async {
+    if (!_loggedIn) await refreshLogin();
+    if (!_loggedIn) return;
     final nowLiked = !_likedIds.remove(item.id);
     if (nowLiked) _likedIds.add(item.id);
     notifyListeners();
     final ok = await DouyinApi.diggAweme(item.id, nowLiked);
+    if (!ok) {
+      // 接口拒绝（登录态失效）：回滚本地状态，避免显示假点赞。
+      if (nowLiked) {
+        _likedIds.remove(item.id);
+      } else {
+        _likedIds.add(item.id);
+      }
+      notifyListeners();
+      await refreshLogin();
+    }
     player.log('digg ${item.id} liked=$nowLiked apiOk=$ok');
   }
 
   /// 不感兴趣：调抖音不感兴趣接口，并把这条从当前列表移除、接着播下一条。
   Future<String?> dislikeCurrent() async {
     if (!_hasFeed || _items.isEmpty) return '没有可操作的视频';
+    if (!_loggedIn) await refreshLogin();
+    if (!_loggedIn) return '请先登录抖音账号';
     final item = current;
     var ok = false;
     try {
@@ -324,6 +353,7 @@ class FeedController extends ChangeNotifier {
   // ---------------- 数据源 ----------------
 
   Future<void> init() async {
+    await refreshLogin();
     await reloadFeed();
   }
 
@@ -332,9 +362,10 @@ class FeedController extends ChangeNotifier {
   /// 推荐流低质过滤：点赞过低，或文案明显带 AI 生成标记。
   bool _isLowQualityItem(FeedItem item) {
     if (item.likes < 800) return true;
-    final d = item.caption;
-    if (d.isNotEmpty &&
-        RegExp(r'(AI生成|AI制作|AI绘制|AI绘画|AI视频|AI创作|aigc|即梦|可灵|sora|人工智能生成|数字人)',
+    final d = '${item.caption} ${item.author}';
+    if (d.trim().isNotEmpty &&
+        RegExp(
+                r'(AI生成|AI制作|AI绘制|AI绘画|AI视频|AI创作|aigc|即梦|可灵|sora|人工智能生成|数字人|短剧|漫剧|微短剧|小剧场|剧场版|短剧集|大结局|全集|第[0-9一二三四五六七八九十]+集|霸总|霸道总裁|重生|穿越|逆袭|闪婚|甜宠|虐恋)',
                 caseSensitive: false)
             .hasMatch(d)) {
       return true;
@@ -401,6 +432,32 @@ class FeedController extends ChangeNotifier {
           return b.likes.compareTo(a.likes);
         });
       }
+      // 上次退出时的视频：找到它放第一位并记下进度，_applyFeed 里恢复 seek。
+      final rId = settings.resumeId;
+      final rPos = settings.resumePosMs;
+      if (!needBackfill && rId.isNotEmpty && rPos > 1000) {
+        FeedItem? target;
+        for (final it in collected) {
+          if (it.id == rId) {
+            target = it;
+            break;
+          }
+        }
+        if (target == null) {
+          for (final it in settings.history) {
+            if (it.id == rId) {
+              target = it;
+              break;
+            }
+          }
+        }
+        if (target != null) {
+          collected.removeWhere((e) => e.id == rId);
+          collected.insert(0, target);
+          _pendingResumeId = rId;
+          _pendingResumePosMs = rPos;
+        }
+      }
       _feedCursor = cursor;
       _feedHasMore = hasMore;
       unawaited(settings.setFeedCursor(cursor));
@@ -452,6 +509,21 @@ class FeedController extends ChangeNotifier {
     notifyListeners();
     await _syncWindow(playCurrent: true);
     unawaited(_ensureDanmaku(current));
+    // 恢复上次退出时的播放进度（准备完成后 seek 到记录的位置）。
+    if (_pendingResumeId.isNotEmpty && current.id == _pendingResumeId) {
+      final ms = _pendingResumePosMs;
+      _pendingResumeId = '';
+      _pendingResumePosMs = 0;
+      _positions[current.id] = Duration(milliseconds: ms);
+      if (ms > 0) {
+        Future<void>.delayed(const Duration(milliseconds: 400), () {
+          if (!_hasFeed || _items.isEmpty) return;
+          if (_items[_index].id == current.id) {
+            seekTo(Duration(milliseconds: ms));
+          }
+        });
+      }
+    }
     _endingHandled = false;
     _watchedIds.add(current.id);
     unawaited(settings.addHistory(current).then((_) {
@@ -906,6 +978,15 @@ class FeedController extends ChangeNotifier {
     }
   }
 
+  /// 播放中节流记录「当前视频 + 进度」，关 App 再打开接着播。
+  void _saveResumeThrottled() {
+    if (!_hasFeed || _items.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastResumeSave < 1500) return;
+    _lastResumeSave = now;
+    settings.setResumeState(_items[_index].id, _position.inMilliseconds);
+  }
+
   // ---------------- 事件 ----------------
 
   void _onEvent(Map<String, Object?> event) {
@@ -936,6 +1017,7 @@ class FeedController extends ChangeNotifier {
             Duration(milliseconds: (event['durationMs'] as num?)?.toInt() ?? 0);
         final pos = event['positionMs'] as num?;
         if (pos != null) _position = Duration(milliseconds: pos.toInt());
+        _saveResumeThrottled();
         // 关闭循环播放时：播完自动切下一条。
         if (event['state'] == 'ended' && !_looping && !_endingHandled) {
           _endingHandled = true;
@@ -948,6 +1030,7 @@ class FeedController extends ChangeNotifier {
         final dur = event['durationMs'] as num?;
         if (pos != null) _position = Duration(milliseconds: pos.toInt());
         if (dur != null) _duration = Duration(milliseconds: dur.toInt());
+        _saveResumeThrottled();
         notifyListeners();
       case 'error':
         if (handle != null) handle.preparedUrl = null;
@@ -961,6 +1044,9 @@ class FeedController extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_hasFeed && _items.isNotEmpty) {
+      settings.setResumeState(_items[_index].id, _position.inMilliseconds);
+    }
     _generation++;
     _autoQualityTimer?.cancel();
     _disposeAllPlayers();

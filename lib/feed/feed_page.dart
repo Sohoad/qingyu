@@ -15,9 +15,11 @@ import '../pages/user_profile_page.dart';
 import '../player/native_player.dart';
 import '../player/video_scale_mode.dart';
 import '../settings/settings_controller.dart';
+import '../stat/stat_service.dart';
 import '../widgets/ambient_backdrop.dart';
 import '../widgets/disclaimer_dialog.dart';
 import '../widgets/emoji_text.dart';
+import '../widgets/top_toast.dart';
 import 'feed_controller.dart';
 import 'feed_item.dart';
 
@@ -58,7 +60,11 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
     final settings = _controller.settings;
     if (settings.disclaimerAccepted || !mounted) return;
     final ok = await showDisclaimerDialog(context);
-    if (ok == true) await settings.acceptDisclaimer();
+    if (ok == true) {
+      await settings.acceptDisclaimer();
+      await AppStat.setAuthorized(true);
+      await AppStat.start();
+    }
   }
 
   @override
@@ -532,7 +538,8 @@ class _VideoSurface extends StatelessWidget {
     final mode = controller.scaleMode;
     // 补全适应：完整显示 + 上下用同一路画面模糊铺底；
     // 适应屏幕：完整显示 + 黑边；拉伸铺满：BoxFit.fill。
-    final ambient = fitOverride == null && mode == VideoScaleMode.ambient;
+    // 评论上推（fitOverride=contain）时也要保留补全适应的模糊采样背景。
+    final ambient = mode == VideoScaleMode.ambient;
     final fit = fitOverride ??
         (mode == VideoScaleMode.fill ? BoxFit.fill : BoxFit.contain);
     final foreground = FittedBox(
@@ -1456,7 +1463,14 @@ class _ActionRail extends StatelessWidget {
           icon: liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
           color: liked ? const Color(0xFFFF2C55) : Colors.white,
           label: _formatCount(likeCount),
-          onTap: () => controller.toggleLike(item),
+          onTap: () async {
+            if (!controller.loggedIn) await controller.refreshLogin();
+            if (!controller.loggedIn) {
+              if (context.mounted) showTopToast(context, '请先登录抖音账号');
+              return;
+            }
+            controller.toggleLike(item);
+          },
         ),
         const SizedBox(height: 14),
         _RailButton(
@@ -1485,15 +1499,8 @@ class _ActionRail extends StatelessWidget {
     final text = '${item.author}：${item.caption}';
     await Clipboard.setData(ClipboardData(text: text));
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(
-        const SnackBar(
-          content: Text('已复制分享文案'),
-          duration: Duration(seconds: 1),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+    showTopToast(context, '已复制分享文案',
+        duration: const Duration(seconds: 1));
   }
 }
 
@@ -1555,15 +1562,8 @@ class _CaptionBlock extends StatelessWidget {
       onLongPress: () async {
         await Clipboard.setData(ClipboardData(text: item.caption));
         if (!context.mounted) return;
-        ScaffoldMessenger.of(context)
-          ..clearSnackBars()
-          ..showSnackBar(
-            const SnackBar(
-              content: Text('文案已复制'),
-              duration: Duration(seconds: 1),
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
+        showTopToast(context, '文案已复制',
+            duration: const Duration(seconds: 1));
       },
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2096,18 +2096,20 @@ class _SettingsSheet extends StatelessWidget {
                       trailing: const Icon(Icons.chevron_right_rounded,
                           color: Colors.white38),
                       onTap: () async {
+                        if (!controller.loggedIn) {
+                          await controller.refreshLogin();
+                        }
+                        if (!controller.loggedIn) {
+                          showTopToast(context, '请先登录抖音账号');
+                          return;
+                        }
                         final nav = Navigator.of(context);
-                        final messenger = ScaffoldMessenger.of(context);
+                        final rootCtx = Navigator.of(context, rootNavigator: true)
+                            .overlay!
+                            .context;
                         nav.pop();
                         final msg = await controller.dislikeCurrent();
-                        if (msg != null) {
-                          messenger
-                            ..clearSnackBars()
-                            ..showSnackBar(SnackBar(
-                              content: Text(msg),
-                              behavior: SnackBarBehavior.floating,
-                            ));
-                        }
+                        if (msg != null) showTopToast(rootCtx, msg);
                       },
                     ),
                     ListTile(
@@ -2207,7 +2209,8 @@ class _CommentsSheetState extends State<_CommentsSheet> {
   bool _showSettings = false;
   double _pullDown = 0;
   bool _dismissed = false;
-  double _handlePullDown = 0;
+  double _dragOffset = 0;
+  bool _draggingSheet = false;
   Animation<double>? _routeAnim;
   final FocusNode _inputFocus = FocusNode();
   final Set<String> _likedComments = <String>{};
@@ -2368,20 +2371,17 @@ class _CommentsSheetState extends State<_CommentsSheet> {
 
   void _toast(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          duration: const Duration(seconds: 2),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+    showTopToast(context, msg);
   }
 
   Future<void> _send() async {
     final text = _input.text.trim();
     if (text.isEmpty || _sending) return;
+    if (!widget.controller.loggedIn) await widget.controller.refreshLogin();
+    if (!widget.controller.loggedIn) {
+      _toast('请先登录抖音账号再评论');
+      return;
+    }
     final target = _replyTarget;
     final toReply = _replyParentId.isNotEmpty && target != null;
     setState(() => _sending = true);
@@ -2406,7 +2406,6 @@ class _CommentsSheetState extends State<_CommentsSheet> {
       _replyTarget = null;
       _replyParentId = '';
     });
-    FocusScope.of(context).unfocus();
     _toast(target == null ? '评论已发布' : '已回复 @${target.name}');
     unawaited(_loadFirst());
   }
@@ -2417,7 +2416,7 @@ class _CommentsSheetState extends State<_CommentsSheet> {
       _replyTarget = c;
       _replyParentId = '';
     });
-    FocusScope.of(context).requestFocus(_inputFocus);
+    _focusInput();
   }
 
   /// 点击某条回复：回复这条二级回复（挂在它的一级评论 parent 下）。
@@ -2426,7 +2425,17 @@ class _CommentsSheetState extends State<_CommentsSheet> {
       _replyTarget = reply;
       _replyParentId = parent.cid;
     });
-    FocusScope.of(context).requestFocus(_inputFocus);
+    _focusInput();
+  }
+
+  /// 重新拉起输入框焦点（发完评论/收起键盘后再点评论也能弹键盘）。
+  void _focusInput() {
+    _inputFocus.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _inputFocus.requestFocus();
+      SystemChannels.textInput.invokeMethod<void>('TextInput.show');
+    });
   }
 
   void _cancelReply() {
@@ -2455,6 +2464,11 @@ class _CommentsSheetState extends State<_CommentsSheet> {
 
   /// 评论点赞 / 取消点赞。
   Future<void> _toggleCommentLike(FeedComment c) async {
+    if (!widget.controller.loggedIn) await widget.controller.refreshLogin();
+    if (!widget.controller.loggedIn) {
+      _toast('请先登录抖音账号');
+      return;
+    }
     final liked = _likedComments.contains(c.cid);
     setState(() {
       if (liked) {
@@ -2605,23 +2619,33 @@ class _CommentsSheetState extends State<_CommentsSheet> {
             GestureDetector(
               behavior: HitTestBehavior.opaque,
               // 非设置页：往下拖这条 tap 就是“下拉/关闭”，不再改高度。
+              onVerticalDragStart: (_) => setState(() => _draggingSheet = true),
               onVerticalDragUpdate: (d) {
                 if (_showSettings) return;
-                if (d.delta.dy > 0) _handlePullDown += d.delta.dy;
-                if (_handlePullDown > 90 && !_dismissed) {
-                  _dismissed = true;
-                  Navigator.of(context).maybePop();
-                }
+                // 跟手：面板整体跟手指下移，拖动中不关闭。
+                setState(() {
+                  _dragOffset = (_dragOffset + d.delta.dy).clamp(0.0, 9999.0);
+                });
               },
               onVerticalDragEnd: (d) {
-                final fast = d.velocity.pixelsPerSecond.dy > 700;
-                if (!_showSettings && !_dismissed && fast && _handlePullDown > 20) {
+                if (_showSettings) return;
+                final shouldClose = _dragOffset > 120 ||
+                    (d.velocity.pixelsPerSecond.dy > 800 &&
+                        _dragOffset > 30);
+                setState(() => _draggingSheet = false);
+                if (shouldClose && !_dismissed) {
                   _dismissed = true;
                   Navigator.of(context).maybePop();
+                } else {
+                  setState(() => _dragOffset = 0);
                 }
-                _handlePullDown = 0;
               },
-              onVerticalDragCancel: () => _handlePullDown = 0,
+              onVerticalDragCancel: () {
+                setState(() {
+                  _draggingSheet = false;
+                  _dragOffset = 0;
+                });
+              },
               child: SizedBox(
                 height: 26,
                 child: Center(
@@ -2686,7 +2710,11 @@ class _CommentsSheetState extends State<_CommentsSheet> {
           ),
           const Divider(height: 1, color: Colors.white12),
           Expanded(
-            child: AnimatedSwitcher(
+            // 点输入框/列表以外区域收起键盘（评论条目自身的点击仍优先）。
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+              child: AnimatedSwitcher(
               duration: const Duration(milliseconds: 240),
               switchInCurve: Curves.easeOutCubic,
               switchOutCurve: Curves.easeInCubic,
@@ -2729,6 +2757,7 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                           child: _commentsList(),
                         ),
             ),
+            ),
           ),
           // 输入框是独立的底部输入组件：面板高度不变，只让它自己浮在键盘上方。
           if (!_showSettings)
@@ -2740,7 +2769,15 @@ class _CommentsSheetState extends State<_CommentsSheet> {
       ),
     );
     if (widget.sidePanel) return SizedBox.expand(child: panel);
-    return SizedBox(height: screenH * _heightFraction, child: panel);
+    // 下拉跟手：内容跟着手指整体下移，松手超过阈值才关闭，否则弹回原位。
+    return AnimatedSlide(
+      offset: Offset(0, _dragOffset / screenH),
+      duration: _draggingSheet
+          ? Duration.zero
+          : const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
+      child: SizedBox(height: screenH * _heightFraction, child: panel),
+    );
   }
 
   Widget _commentsList() {
@@ -3273,7 +3310,6 @@ class _CommentsSheetState extends State<_CommentsSheet> {
       // 独立输入框组件：自带底色与顶部分隔线，不随面板高度变化。
       child: Container(
         decoration: const BoxDecoration(
-          color: Color(0x99000000),
           border: Border(top: BorderSide(color: Colors.white12)),
         ),
         child: Column(

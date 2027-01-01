@@ -192,6 +192,14 @@ class DouyinClient(context: Context) {
         }
     }
 
+    /// 是否登录：Cookie 里带 sessionid / sessionid_ss / sid_tt。
+    fun hasLogin(): Boolean {
+        val m = cookieMap()
+        return !(m["sessionid"].isNullOrBlank() &&
+            m["sessionid_ss"].isNullOrBlank() &&
+            m["sid_tt"].isNullOrBlank())
+    }
+
     // ---------- 推荐流 /aweme/v1/web/tab/feed/ ----------
     private fun buildFeedParams(count: Int, refreshIndex: Int): LinkedHashMap<String, String> {
         val params = commonParams()
