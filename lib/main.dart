@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'download/download_api.dart';
 import 'douyin/emoji_catalog.dart';
 import 'feed/feed_controller.dart';
 import 'feed/feed_page.dart';
@@ -31,6 +32,7 @@ Future<void> main() async {
   final settings = SettingsController(prefs);
   final player = NativeVideoPlayer.instance;
   player.attachEventStream();
+  DownloadApi.attach();
   final controller = FeedController(player: player, settings: settings);
   // 百度统计：同意免责声明前只初始化不上报；同意后下次启动直接启用。
   final consented = settings.disclaimerAccepted;

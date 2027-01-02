@@ -1,6 +1,7 @@
 package xdc.sohoad.xx.qingyu
 
 import xdc.sohoad.xx.qingyu.douyin.DouyinPlugin
+import xdc.sohoad.xx.qingyu.download.DownloadPlugin
 import xdc.sohoad.xx.qingyu.player.NativeVideoPlugin
 import xdc.sohoad.xx.qingyu.stat.StatPlugin
 import io.flutter.embedding.android.FlutterActivity
@@ -12,6 +13,7 @@ class MainActivity : FlutterActivity() {
         flutterEngine.plugins.add(NativeVideoPlugin())
         flutterEngine.plugins.add(DouyinPlugin())
         flutterEngine.plugins.add(StatPlugin())
+        flutterEngine.plugins.add(DownloadPlugin())
     }
 
     override fun onResume() {

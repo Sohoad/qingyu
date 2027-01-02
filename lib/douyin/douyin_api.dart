@@ -14,6 +14,72 @@ class FeedPage {
   final bool hasMore;
 }
 
+/// 作者主页资料（/aweme/v1/web/user/profile/other/ 的 user 对象）。
+class UserProfile {
+  const UserProfile({
+    required this.uid,
+    required this.secUid,
+    required this.nickname,
+    required this.avatarUrl,
+    required this.signature,
+    required this.followerCount,
+    required this.followingCount,
+    required this.totalFavorited,
+    required this.awemeCount,
+    required this.isFollow,
+    this.uniqueId = '',
+    this.bannerUrl = '',
+  });
+
+  final String uid;
+  final String secUid;
+  final String nickname;
+  final String avatarUrl;
+  final String signature;
+  final int followerCount;
+  final int followingCount;
+  final int totalFavorited;
+  final int awemeCount;
+  final bool isFollow;
+  final String uniqueId;
+  final String bannerUrl;
+
+  static int _toInt(Object? v) {
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v) ?? 0;
+    return 0;
+  }
+
+  static UserProfile fromJson(Map<String, dynamic> u, Map<String, dynamic> root) {
+    String pickAvatar() {
+      for (final k in ['avatar_larger', 'avatar_medium', 'avatar_thumb']) {
+        final urls = u[k];
+        if (urls is Map && urls['url_list'] is List) {
+          for (final x in urls['url_list'] as List) {
+            if (x is String && x.startsWith('http')) return x;
+          }
+        }
+      }
+      return '';
+    }
+
+    return UserProfile(
+      uid: '${u['uid'] ?? ''}',
+      secUid: '${u['sec_uid'] ?? ''}',
+      nickname: '${u['nickname'] ?? '抖音用户'}',
+      avatarUrl: pickAvatar(),
+      signature: '${u['signature'] ?? ''}',
+      followerCount: _toInt(u['follower_count']),
+      followingCount: _toInt(u['following_count']),
+      totalFavorited: _toInt(u['total_favorited']),
+      awemeCount: _toInt(u['aweme_count']),
+      isFollow: _toInt(u['follow_status']) >= 1 ||
+          _toInt(root['follow_status']) >= 1,
+      uniqueId: '${u['unique_id'] ?? u['short_id'] ?? ''}',
+    );
+  }
+}
+
 /// 一页评论（/comment/list/ 或 /comment/list/reply/ 的返回）。
 class CommentPage {
   const CommentPage({
@@ -117,6 +183,39 @@ class DouyinApi {
     return parseFeedPage(raw ?? '');
   }
 
+  /// 作者主页资料：/aweme/v1/web/user/profile/other/
+  static Future<UserProfile?> fetchUserProfile(String secUid) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('fetchUserProfile', {
+        'secUid': secUid,
+      });
+      if (raw == null || raw.isEmpty) return null;
+      final d = jsonDecode(raw);
+      if (d is! Map) return null;
+      final u = d['user'];
+      if (u is! Map) return null;
+      return UserProfile.fromJson(
+          Map<String, dynamic>.from(u), Map<String, dynamic>.from(d));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 作者作品列表：/aweme/v1/web/aweme/post/
+  static Future<FeedPage> fetchUserPosts(String secUid, {int maxCursor = 0, int count = 18}) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('fetchUserPosts', {
+        'secUid': secUid,
+        'maxCursor': maxCursor,
+        'count': count,
+      });
+      if (raw == null || raw.isEmpty) return const FeedPage(items: [], cursor: '0', hasMore: false);
+      return parseFeedPage(raw);
+    } catch (_) {
+      return const FeedPage(items: [], cursor: '0', hasMore: false);
+    }
+  }
+
   /// 诊断：启动时让原生层换几组参数各拉一次推荐流，比较横竖屏分布（logcat tag qingyuDouyin）。
   static Future<void> probeFeed(String awemeId) async {
     try {
@@ -163,6 +262,19 @@ class DouyinApi {
   static Future<bool> diggAweme(String awemeId, bool digg) async {
     try {
       final raw = await _channel.invokeMethod<String>('diggAweme', {'awemeId': awemeId, 'digg': digg});
+      return _interactionOk(raw);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 关注/取消关注作者：/aweme/v1/web/commit/follow/user/
+  static Future<bool> followUser(String userId, bool follow) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('followUser', {
+        'userId': userId,
+        'follow': follow,
+      });
       return _interactionOk(raw);
     } catch (_) {
       return false;
@@ -465,7 +577,7 @@ class DouyinApi {
       if (item != null) result.add(item);
     }
     lastSkippedAds = skipped;
-    final cursorRaw = decoded['cursor'];
+    final cursorRaw = decoded['cursor'] ?? decoded['max_cursor'];
     final cursor = cursorRaw == null ? '' : '$cursorRaw';
     final hm = decoded['has_more'];
     final hasMore = hm == 1 || hm == true;
@@ -484,11 +596,13 @@ class DouyinApi {
     final music = _map(m['music']);
     final video = _map(m['video']);
     // 图集（图文）没有可播视频；有 images 也行。
-    final images = _parseAwemeImages(m);
-    if (video.isEmpty && images.isEmpty) return null;
+    final gallery = _parseAwemeGallery(m);
+    final images = gallery.map((e) => e.url).toList();
+    if (video.isEmpty && gallery.isEmpty) return null;
 
     final qualityUrls = <String, String>{};
     final classBestRate = <String, int>{};
+    final variants = <VideoVariant>[];
     var bestScore = -1;
     var bestUrl = '';
     final bitRates = video['bit_rate'];
@@ -507,6 +621,23 @@ class DouyinApi {
           bw = _intOf(bm['width']);
           bh = _intOf(bm['height']);
         }
+        final isH265 = bm['is_h265'] == 1 ||
+            bm['is_bytevc1'] == 1 ||
+            '${bm['codec'] ?? ''}'.toLowerCase().contains('265') ||
+            '${bm['codec'] ?? ''}'.toLowerCase().contains('bytevc1');
+        variants.add(VideoVariant(
+          url: url,
+          width: bw,
+          height: bh,
+          bitrate: rate,
+          fps: _intOf(bm['fps']),
+          gearName: '${bm['gear_name'] ?? ''}',
+          codec: '${bm['codec'] ?? bm['format'] ?? ''}',
+          isH265: isH265,
+          dataSize: _intOf(addr['data_size']) > 0
+              ? _intOf(addr['data_size'])
+              : _intOf(bm['data_size']),
+        ));
         // 画面档位按短边判断（竖屏 1080x1920 和横屏 1920x1080 都是 1080p）
         final short = (bw > 0 && bh > 0) ? (bw < bh ? bw : bh) : 0;
         String? cls;
@@ -604,26 +735,101 @@ class DouyinApi {
       playUrls: _playUrlList(video['play_addr']),
       width: _intOf(video['width']),
       height: _intOf(video['height']),
+      gallery: gallery,
+      variants: variants,
+      authorId: '${author['uid'] ?? ''}',
+      secUid: '${author['sec_uid'] ?? ''}',
+      isDigg: _intOf(m['is_digg']) == 1 ||
+          _intOf(m['user_digged']) == 1 ||
+          _intOf(m['digg_status']) == 1,
+      isFollow: _intOf(author['follow_status']) >= 1,
+      totalFavorited: _intOf(author['total_favorited']),
+      awemeCount: _intOf(author['aweme_count']),
+      musicAuthor: '${music['author'] ?? ''}',
+      coverUrl: _coverUrlOf(video),
+      durationMs: _intOf(video['duration']) > 0
+          ? _intOf(video['duration'])
+          : _intOf(m['duration']),
     );
   }
 
-  /// 广告/推广标记判断。
-  /// 图集：images 数组里每张图取最佳地址（url_list / download_url_list 等）。
-  static List<String> _parseAwemeImages(Map<String, dynamic> m) {
+  /// 视频封面：优先 origin_cover / cover / dynamic_cover 的 url_list。
+  static String _coverUrlOf(Map video) {
+    for (final k in ['origin_cover', 'cover', 'dynamic_cover', 'ai_dynamic_cover']) {
+      final u = _firstUrl(video[k]);
+      if (u.isNotEmpty) return u;
+    }
+    return '';
+  }
+
+  /// 图集图片（保留原始宽高与实况视频地址）：
+  /// 每张图避开缩略图字段，优先原图/下载图/url_list 末位（最优画质）。
+  static List<FeedImage> _parseAwemeGallery(Map<String, dynamic> m) {
     final raw = m['images'];
-    final out = <String>[];
+    final out = <FeedImage>[];
     if (raw is! List) return out;
     for (final e in raw) {
       if (e is String && e.startsWith('http')) {
-        out.add(e);
+        out.add(FeedImage(url: e));
         continue;
       }
-      if (e is Map) {
-        final u = _firstUrl(e);
-        if (u.isNotEmpty) out.add(u);
-      }
+      if (e is! Map) continue;
+      final em = Map<String, dynamic>.from(e);
+      final url = _pickGalleryImageUrl(em);
+      if (url.isEmpty) continue;
+      final video = _galleryVideoUrl(em);
+      out.add(FeedImage(
+        url: url,
+        width: _intOf(em['width']),
+        height: _intOf(em['height']),
+        videoUrl: video,
+        isLive: video.isNotEmpty,
+        isAnimated: em['is_animated'] == 1 || em['is_animated'] == true,
+      ));
     }
     return out;
+  }
+
+  /// 图集单图最佳地址：download_url_list / origin_url / url_list（取末位，通常最高清）/ thumb_url。
+  static String _pickGalleryImageUrl(Map e) {
+    String pickInner(Object? v) {
+      if (v is String) return v.startsWith('http') ? v : '';
+      if (v is List) {
+        final list = v.whereType<String>().where((s) => s.startsWith('http')).toList();
+        return list.isEmpty ? '' : list.last;
+      }
+      if (v is Map) {
+        for (final k in ['url_list', 'download_url_list', 'url', 'uri']) {
+          final u = pickInner(v[k]);
+          if (u.isNotEmpty) return u;
+        }
+      }
+      return '';
+    }
+    for (final k in ['download_url_list', 'origin_url', 'url_list', 'download_url', 'medium_url', 'thumb_url']) {
+      final u = pickInner(e[k]);
+      if (u.isNotEmpty) return u;
+    }
+    return _firstUrl(e);
+  }
+
+  /// 实况图视频地址：图片对象里带 video / live / motion 字段时取播放地址。
+  static String _galleryVideoUrl(Map e) {
+    for (final entry in e.entries) {
+      final key = '${entry.key}'.toLowerCase();
+      final v = entry.value;
+      if (v is! Map) continue;
+      final vm = Map<String, dynamic>.from(v);
+      if (key.contains('video') || key.contains('live') || key.contains('motion')) {
+        final u = _pickPlayUrl(vm['play_addr']);
+        if (u.isNotEmpty) return u;
+        final u2 = _pickPlayUrl(vm);
+        if (u2.isNotEmpty) return u2;
+      }
+      final nested = _galleryVideoUrl(vm);
+      if (nested.isNotEmpty) return nested;
+    }
+    return '';
   }
 
   static bool _isAd(Map<String, dynamic> m) {

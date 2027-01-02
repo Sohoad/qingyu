@@ -29,6 +29,7 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
     private var loginDialog: Dialog? = null
     private var uifidWeb: WebView? = null
     private var uifidTries = 0
+    private var webSyncedThisLaunch = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -115,6 +116,36 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
                     res.fold(
                         onSuccess = { result.success(it) },
                         onFailure = { result.error("DISLIKE_FAILED", it.message ?: "操作失败", null) },
+                    )
+                } ?: result.error("NO_CLIENT", "client 未初始化", null)
+            }
+            "fetchUserProfile" -> {
+                val secUid = call.argument<String>("secUid") ?: ""
+                c?.fetchUserProfile(secUid) { res ->
+                    res.fold(
+                        onSuccess = { result.success(it) },
+                        onFailure = { result.error("PROFILE_FAILED", it.message ?: "资料获取失败", null) },
+                    )
+                } ?: result.error("NO_CLIENT", "client 未初始化", null)
+            }
+            "fetchUserPosts" -> {
+                val secUid = call.argument<String>("secUid") ?: ""
+                val maxCursor = (call.argument<Number>("maxCursor") ?: 0).toLong()
+                val count = call.argument<Int>("count") ?: 18
+                c?.fetchUserPosts(secUid, maxCursor, count) { res ->
+                    res.fold(
+                        onSuccess = { result.success(it) },
+                        onFailure = { result.error("POSTS_FAILED", it.message ?: "作品获取失败", null) },
+                    )
+                } ?: result.error("NO_CLIENT", "client 未初始化", null)
+            }
+            "followUser" -> {
+                val userId = call.argument<String>("userId") ?: ""
+                val follow = call.argument<Boolean>("follow") ?: true
+                c?.followUser(userId, follow) { res ->
+                    res.fold(
+                        onSuccess = { result.success(it) },
+                        onFailure = { result.error("FOLLOW_FAILED", it.message ?: "关注失败", null) },
                     )
                 } ?: result.error("NO_CLIENT", "client 未初始化", null)
             }
@@ -246,8 +277,9 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
         val act = activity ?: return
         val cl = client ?: return
         if (cl.cookie.isBlank()) return
-        if (cl.cookie.contains("UIFID=") || cl.cookie.contains("UIFID_TEMP=")) return
+        if (webSyncedThisLaunch) return
         if (uifidWeb != null) return
+        webSyncedThisLaunch = true
         act.runOnUiThread {
             try {
                 val cm = CookieManager.getInstance()
@@ -270,10 +302,25 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
                         val c1 = cm.getCookie("https://www.douyin.com") ?: ""
                         val merged = mergeCookies(cl.cookie, c1)
                         val found = merged.contains("UIFID=") || merged.contains("UIFID_TEMP=")
-                        if (found || uifidTries > 16) {
+                        if (uifidTries == 3 || uifidTries == 6 || uifidTries == 9 || uifidTries == 12) {
+                            extractGuardCredentials(web)
+                        }
+                        if ((found && uifidTries >= 6) || uifidTries > 18) {
                             if (merged.isNotBlank() && merged != cl.cookie) cl.cookie = merged
-                            android.util.Log.i("qingyuDouyin", "uifid bootstrap tries=$uifidTries found=$found len=${cl.cookie.length}")
-                            cleanupUifidWeb()
+                            android.util.Log.i("qingyuDouyin", "uifid bootstrap tries=$uifidTries found=$found len=${cl.cookie.length} guard=${cl.hasGuardKey()}")
+                            if (cl.hasGuardKey()) {
+                                cleanupUifidWeb()
+                                return
+                            }
+                            // 互动安全凭据存在 creator.douyin.com 源的 localStorage 里，切到该页读取。
+                            try {
+                                web.loadUrl("https://creator.douyin.com/")
+                                mainHandler.postDelayed({ extractGuardCredentials(web) }, 2600)
+                                mainHandler.postDelayed({ extractGuardCredentials(web) }, 5200)
+                                mainHandler.postDelayed({ cleanupUifidWeb() }, 6500)
+                            } catch (_: Throwable) {
+                                cleanupUifidWeb()
+                            }
                             return
                         }
                         mainHandler.postDelayed(this, 700)
@@ -284,6 +331,48 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
                 android.util.Log.w("qingyuDouyin", "uifid bootstrap failed: ${t.message}")
                 cleanupUifidWeb()
             }
+        }
+    }
+
+    /// 从抖音网页 localStorage（creator.douyin.com 源）里提取互动安全凭据（bd-ticket-guard 签名用）：
+    /// 扫描含 sdk/security 的 key，JSON 解析后取 ticket / ts_sign / client_cert / private_key / cert。
+    private fun extractGuardCredentials(web: WebView) {
+        val js = "(function(){try{var out={};function take(o){if(!o||typeof o!=='object')return;" +
+            "if(!out.ticket&&o.ticket)out.ticket=o.ticket;if(!out.ts_sign&&o.ts_sign)out.ts_sign=o.ts_sign;" +
+            "if(!out.client_cert&&o.client_cert)out.client_cert=o.client_cert;" +
+            "if(!out.private_key&&o.private_key)out.private_key=o.private_key;if(!out.private_key&&o.ec_privateKey)out.private_key=o.ec_privateKey;" +
+            "if(!out.server_cert&&typeof o.cert==='string')out.server_cert=o.cert;if(!out.server_cert&&typeof o.server_cert==='string')out.server_cert=o.server_cert;}" +
+            "for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i)||'';if(k.indexOf('sdk')<0&&k.indexOf('security')<0&&k.indexOf('crypt')<0)continue;" +
+            "var v=localStorage.getItem(k);if(!v)continue;var j=null;try{j=JSON.parse(v);}catch(e){continue;}if(!j||typeof j!=='object')continue;" +
+            "take(j);if(typeof j.data==='string'){try{take(JSON.parse(j.data));}catch(e){}}" +
+            "}return JSON.stringify(out);}catch(e){return '{}';}})()"
+        try {
+            web.evaluateJavascript(js) { value ->
+                try {
+                    val raw = value?.toString() ?: return@evaluateJavascript
+                    val unwrapped = org.json.JSONTokener(raw).nextValue()
+                    if (unwrapped is String && unwrapped.length > 2) {
+                        val o = org.json.JSONObject(unwrapped)
+                        val pk = o.optString("private_key", "")
+                        if (pk.isNotBlank()) {
+                            client?.saveGuardCredentials(
+                                ticket = o.optString("ticket", ""),
+                                tsSign = o.optString("ts_sign", ""),
+                                clientCert = o.optString("client_cert", ""),
+                                privateKey = pk,
+                                serverCert = o.optString("server_cert", ""),
+                            )
+                            android.util.Log.i("qingyuDouyin", "guard extract ok pkLen=" + pk.length + " ticket=" + o.optString("ticket", "").length + " ts=" + o.optString("ts_sign", "").length)
+                        } else {
+                            android.util.Log.i("qingyuDouyin", "guard extract empty")
+                        }
+                    }
+                } catch (t: Throwable) {
+                    android.util.Log.w("qingyuDouyin", "guard extract failed: ${t.message}")
+                }
+            }
+        } catch (t: Throwable) {
+            android.util.Log.w("qingyuDouyin", "guard evaluate failed: ${t.message}")
         }
     }
 
@@ -381,6 +470,7 @@ class DouyinPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAwa
                             } catch (_: Throwable) {
                             }
                             dialog.dismiss()
+                            webSyncedThisLaunch = false
                             mainHandler.postDelayed({ ensureUifidCookies() }, 1200)
                             return
                         }

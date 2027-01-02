@@ -54,6 +54,63 @@ class FeedComment {
   final bool isAuthor;
 }
 
+/// 图集里的一张图（含原始宽高与实况视频地址）。
+class FeedImage {
+  const FeedImage({
+    required this.url,
+    this.width = 0,
+    this.height = 0,
+    this.videoUrl = '',
+    this.isLive = false,
+    this.isAnimated = false,
+  });
+
+  final String url;
+  final int width;
+  final int height;
+  /// 实况图（Live Photo）对应的视频地址，空表示普通图片。
+  final String videoUrl;
+  final bool isLive;
+  final bool isAnimated;
+}
+
+/// 一条视频的一个清晰度档（供下载列表展示：分辨率 / 码率 / 帧率 / 编码）。
+class VideoVariant {
+  const VideoVariant({
+    required this.url,
+    this.width = 0,
+    this.height = 0,
+    this.bitrate = 0,
+    this.fps = 0,
+    this.gearName = '',
+    this.codec = '',
+    this.isH265 = false,
+    this.dataSize = 0,
+  });
+
+  final String url;
+  final int width;
+  final int height;
+  /// 码率（bps）。
+  final int bitrate;
+  final int fps;
+  final String gearName;
+  /// 编码名（h264 / h265 / bytevc1 …）。
+  final String codec;
+  final bool isH265;
+  /// 文件大小（字节，可能为 0）。
+  final int dataSize;
+
+  String get resolutionLabel {
+    if (width <= 0 || height <= 0) return gearName.isEmpty ? '未知' : gearName;
+    final short = width < height ? width : height;
+    final cls = short >= 1000 ? '1080p' : (short >= 700 ? '720p' : (short >= 500 ? '540p' : '${short}p'));
+    return '$cls ${width}x$height';
+  }
+
+  String get bitrateLabel => bitrate <= 0 ? '' : '${(bitrate / 1000).round()} kbps';
+}
+
 /// 一条视频（字段来自抖音 /aweme/v1/web/tab/feed/ 的 aweme 结构）。
 class FeedItem {
   const FeedItem({
@@ -79,6 +136,17 @@ class FeedItem {
     this.images = const <String>[],
     this.musicUrl = '',
     this.playUrls = const <String>[],
+    this.gallery = const <FeedImage>[],
+    this.variants = const <VideoVariant>[],
+    this.authorId = '',
+    this.secUid = '',
+    this.isDigg = false,
+    this.isFollow = false,
+    this.totalFavorited = 0,
+    this.awemeCount = 0,
+    this.musicAuthor = '',
+    this.durationMs = 0,
+    this.coverUrl = '',
   });
 
   final String id;
@@ -118,6 +186,31 @@ class FeedItem {
   /// 播放直链列表（同一视频的多个 CDN 节点地址，节点测速/优选用）。
   final List<String> playUrls;
 
+  /// 图集图片详情（原始宽高 / 实况视频）；为空时按 images 兜底。
+  final List<FeedImage> gallery;
+
+  /// 全部清晰度档（下载页展示分辨率 / 码率 / 帧率）。
+  final List<VideoVariant> variants;
+
+  /// 作者 uid（关注接口用）、sec_uid（主页接口用）。
+  final String authorId;
+  final String secUid;
+
+  /// 当前登录用户是否已点赞 / 已关注作者（来自接口 user_digged / follow_status）。
+  final bool isDigg;
+  final bool isFollow;
+  final int totalFavorited;
+  final int awemeCount;
+  /// 背景音乐作者与视频时长（毫秒）。
+  final String musicAuthor;
+  final int durationMs;
+  /// 视频封面（个人页作品网格用）。
+  final String coverUrl;
+
+  /// 图集图片详情（无 gallery 时用 images 拼）。
+  List<FeedImage> get galleryImages => gallery.isNotEmpty
+      ? gallery
+      : images.map((u) => FeedImage(url: u)).toList();
   /// 指定 CDN 节点（host）上可用的播放地址；没有返回 null。
   String? urlOnHost(String host) {
     for (final u in playUrls) {
@@ -164,6 +257,8 @@ extension FeedItemJson on FeedItem {
         'images': images,
         'musicUrl': musicUrl,
         'playUrls': playUrls,
+        'authorId': authorId,
+        'secUid': secUid,
         'accent': accent.toARGB32(),
       };
 }
@@ -206,6 +301,8 @@ FeedItem? feedItemFromJson(Map<String, dynamic> m) {
     playUrls: (m['playUrls'] is List)
         ? (m['playUrls'] as List).whereType<String>().toList()
         : const <String>[],
+    authorId: '${m['authorId'] ?? ''}',
+    secUid: '${m['secUid'] ?? ''}',
   );
 }
 

@@ -57,6 +57,7 @@ class FeedController extends ChangeNotifier {
   bool _feedLoading = true;
   bool _hasFeed = false;
   final Set<String> _likedIds = <String>{};
+  final Set<String> _followedAuthors = <String>{};
   /// 最近观看过的 aweme_id（最新在前，最多 20 条）：随推荐请求回传给服务端做账号偏好。
   final List<String> _recentPlayed = <String>[];
   final Map<int, _PlayerHandle> _players = <int, _PlayerHandle>{}; // pageIndex -> 播放器
@@ -476,27 +477,70 @@ class FeedController extends ChangeNotifier {
     return 9 / 16;
   }
 
+  /// 把接口下发的已点赞 / 已关注状态并入本地集合（刷到的视频要显示真实状态）。
+  void _seedItemState(FeedItem item) {
+    if (item.isDigg) _likedIds.add(item.id);
+    if (item.isFollow && item.authorId.isNotEmpty) {
+      _followedAuthors.add(item.authorId);
+    }
+  }
+
   bool isLiked(FeedItem item) => _likedIds.contains(item.id);
 
-  /// 点赞：本地先切换，同时调抖音点赞接口（没登录/凭据时接口会被拒，本地状态保留）。
-  Future<void> toggleLike(FeedItem item) async {
+  bool isFollowed(FeedItem item) =>
+      item.authorId.isNotEmpty && _followedAuthors.contains(item.authorId);
+
+  /// 点赞：本地先切换，同时调抖音点赞接口（没登录/凭据时接口会被拒，回滚本地状态）。
+  /// 返回 (是否成功, 失败原因)。
+  Future<(bool, String)> toggleLike(FeedItem item) async {
     if (!_loggedIn) await refreshLogin();
-    if (!_loggedIn) return;
+    if (!_loggedIn) return (false, '请先登录抖音账号');
     final nowLiked = !_likedIds.remove(item.id);
     if (nowLiked) _likedIds.add(item.id);
     notifyListeners();
     final ok = await DouyinApi.diggAweme(item.id, nowLiked);
     if (!ok) {
-      // 接口拒绝（登录态失效）：回滚本地状态，避免显示假点赞。
+      // 接口拒绝（登录态失效/缺互动凭据）：回滚本地状态，避免显示假点赞。
       if (nowLiked) {
         _likedIds.remove(item.id);
       } else {
         _likedIds.add(item.id);
       }
       notifyListeners();
-      await refreshLogin();
+      final why = DouyinApi.lastActionMessage;
+      player.log('digg ${item.id} failed: $why');
+      return (false, why.isEmpty ? '点赞失败（服务端拒绝）' : '点赞失败：$why');
     }
     player.log('digg ${item.id} liked=$nowLiked apiOk=$ok');
+    return (true, '');
+  }
+
+  /// 关注 / 取消关注作者。
+  Future<(bool, String)> toggleFollow(FeedItem item) async {
+    if (item.authorId.isEmpty) return (false, '缺少作者 uid，无法关注');
+    if (!_loggedIn) await refreshLogin();
+    if (!_loggedIn) return (false, '请先登录抖音账号');
+    final nowFollow = !_followedAuthors.contains(item.authorId);
+    if (nowFollow) {
+      _followedAuthors.add(item.authorId);
+    } else {
+      _followedAuthors.remove(item.authorId);
+    }
+    notifyListeners();
+    final ok = await DouyinApi.followUser(item.authorId, nowFollow);
+    if (!ok) {
+      if (nowFollow) {
+        _followedAuthors.remove(item.authorId);
+      } else {
+        _followedAuthors.add(item.authorId);
+      }
+      notifyListeners();
+      final why = DouyinApi.lastActionMessage;
+      player.log('follow ${item.authorId} failed: $why');
+      return (false, why.isEmpty ? '关注失败（服务端拒绝）' : '关注失败：$why');
+    }
+    player.log('follow ${item.authorId} follow=$nowFollow apiOk=$ok');
+    return (true, nowFollow ? '已关注' : '已取消关注');
   }
 
   /// 不感兴趣：调抖音不感兴趣接口，并把这条从当前列表移除、接着播下一条。
@@ -837,6 +881,9 @@ class FeedController extends ChangeNotifier {
     _seenIds
       ..clear()
       ..addAll(incoming.map((e) => e.id));
+    for (final it in incoming) {
+      _seedItemState(it);
+    }
     _items = List<FeedItem>.unmodifiable(incoming);
     _ensurePresentCategories();
     final list2 = incoming;
@@ -973,6 +1020,9 @@ class FeedController extends ChangeNotifier {
         'dims=${fresh.take(8).map((e) => '${e.width}x${e.height}').join(',')}',
       );
       if (fresh.isNotEmpty) {
+        for (final it in fresh) {
+          _seedItemState(it);
+        }
         _items = List<FeedItem>.unmodifiable([..._items, ...fresh]);
         notifyListeners();
         await _syncWindow(playCurrent: false);

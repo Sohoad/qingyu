@@ -21,6 +21,7 @@ class DouyinClient(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("douyin_auth", Context.MODE_PRIVATE)
     private val signer = DouyinSigner(appContext)
+    private val guard = BdTicketGuard(prefs)
     // 多页并发拉取（分类 tab 并行翻页）：固定 4 线程池。
     private val executor = Executors.newFixedThreadPool(4)
     private val main = Handler(Looper.getMainLooper())
@@ -229,6 +230,7 @@ class DouyinClient(context: Context) {
         url: String,
         referer: String,
         method: String = "GET",
+        path: String = "",
     ): HttpURLConnection =
         (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
@@ -254,6 +256,9 @@ class DouyinClient(context: Context) {
             if (!uifid.isNullOrBlank()) setRequestProperty("Uifid", uifid)
             val c = cookieHeader()
             if (c.isNotEmpty()) setRequestProperty("Cookie", c)
+            if (path.isNotEmpty()) {
+                for ((k, v) in guard.guardHeaders(path, cm)) setRequestProperty(k, v)
+            }
         }
 
     private fun signedRequest(
@@ -273,7 +278,7 @@ class DouyinClient(context: Context) {
                 "&a_bogus=" + URLEncoder.encode(bogus, "UTF-8")
             executor.execute {
                 val result = try {
-                    val conn = openGet(url, referer)
+                    val conn = openGet(url, referer, path = path)
                     val code = conn.responseCode
                     val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                     val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
@@ -300,6 +305,21 @@ class DouyinClient(context: Context) {
             }
         }
     }
+
+    /// 保存从 WebView localStorage 提取的互动安全凭据（bd-ticket-guard 签名用）。
+    fun saveGuardCredentials(
+        ticket: String,
+        tsSign: String,
+        clientCert: String,
+        privateKey: String,
+        serverCert: String,
+    ) {
+        guard.saveCredentials(ticket, tsSign, clientCert, privateKey, serverCert)
+        log("guard creds saved pk=${privateKey.length} ticket=${ticket.length} ts=${tsSign.length} cert=${serverCert.length}")
+    }
+
+    /// 是否有互动签名私钥（有才可能成功点赞/评论/关注）。
+    fun hasGuardKey(): Boolean = guard.privateKey().isNotEmpty()
 
     /// 是否登录：带 sessionid / sessionid_ss / sid_tt，且未超过 sid_guard 的到期时间。
     fun hasLogin(): Boolean {
@@ -1083,7 +1103,7 @@ class DouyinClient(context: Context) {
                 "&a_bogus=" + URLEncoder.encode(bogus, "UTF-8")
             executor.execute {
                 val result = try {
-                    val conn = openGet(url, referer, "POST")
+                    val conn = openGet(url, referer, "POST", path)
                     conn.doOutput = true
                     conn.setRequestProperty("content-type", "application/x-www-form-urlencoded; charset=UTF-8")
                     conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -1137,6 +1157,26 @@ class DouyinClient(context: Context) {
                     params,
                     encode(linkedMapOf("aweme_id" to awemeId, "type" to (if (digg) "1" else "0"))),
                     "digg",
+                ) { res -> callback(res) }
+            } catch (t: Throwable) {
+                post(callback, Result.failure(t))
+            }
+        }
+    }
+
+    /// 关注 / 取消关注作者：/aweme/v1/web/commit/follow/user/（POST 体 type=1|0 + user_id）。
+    fun followUser(userId: String, follow: Boolean, callback: (Result<String>) -> Unit) {
+        executor.execute {
+            try {
+                val params = commonParams()
+                val uifid = cookieMap()["UIFID"] ?: cookieMap()["UIFID_TEMP"]
+                if (!uifid.isNullOrBlank()) params["uifid"] = uifid
+                signedPost(
+                    "/aweme/v1/web/commit/follow/user/",
+                    "https://www.douyin.com/user/self",
+                    params,
+                    encode(linkedMapOf("type" to (if (follow) "1" else "0"), "user_id" to userId)),
+                    "follow",
                 ) { res -> callback(res) }
             } catch (t: Throwable) {
                 post(callback, Result.failure(t))
@@ -1203,6 +1243,57 @@ class DouyinClient(context: Context) {
                         ),
                     ),
                     "diggComment",
+                ) { res -> callback(res) }
+            } catch (t: Throwable) {
+                post(callback, Result.failure(t))
+            }
+        }
+    }
+
+    // ---------- 作者主页资料 /aweme/v1/web/user/profile/other/ ----------
+    fun fetchUserProfile(secUid: String, callback: (Result<String>) -> Unit) {
+        executor.execute {
+            try {
+                val params = commonParams()
+                params["sec_user_id"] = secUid
+                params["source"] = "channel_pc_web"
+                params["publish_video_strategy_type"] = "2"
+                params["personal_center_strategy"] = "1"
+                signedRequest(
+                    "/aweme/v1/web/user/profile/other/",
+                    "https://www.douyin.com/user/$secUid",
+                    params,
+                    "userProfile",
+                ) { res -> callback(res) }
+            } catch (t: Throwable) {
+                post(callback, Result.failure(t))
+            }
+        }
+    }
+
+    // ---------- 作者作品列表 /aweme/v1/web/aweme/post/ ----------
+    fun fetchUserPosts(secUid: String, maxCursor: Long, count: Int, callback: (Result<String>) -> Unit) {
+        executor.execute {
+            try {
+                val params = commonParams()
+                params["sec_user_id"] = secUid
+                params["count"] = count.coerceIn(5, 30).toString()
+                params["max_cursor"] = maxCursor.toString()
+                params["locate_query"] = "false"
+                params["show_live_replay_strategy"] = "1"
+                params["need_time_list"] = if (maxCursor == 0L) "1" else "0"
+                params["time_list_query"] = "0"
+                params["whale_cut_token"] = ""
+                params["cut_version"] = "1"
+                params["publish_video_strategy_type"] = "2"
+                params["from_user_page"] = "0"
+                params["version_code"] = "290100"
+                params["version_name"] = "29.1.0"
+                signedRequest(
+                    "/aweme/v1/web/aweme/post/",
+                    "https://www.douyin.com/user/$secUid",
+                    params,
+                    "userPosts",
                 ) { res -> callback(res) }
             } catch (t: Throwable) {
                 post(callback, Result.failure(t))

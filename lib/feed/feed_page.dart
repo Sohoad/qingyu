@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import '../douyin/douyin_api.dart';
 import '../pages/advanced_settings_page.dart';
 import '../pages/credentials_page.dart';
+import '../pages/download_page.dart';
 import '../pages/history_page.dart';
 import '../pages/search_page.dart';
 import '../pages/user_profile_page.dart';
@@ -501,7 +502,8 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
 
   Future<void> _openProfile(FeedItem item) {
     return Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => UserProfilePage(item: item)),
+      MaterialPageRoute<void>(
+          builder: (_) => UserProfilePage(item: item, controller: _controller)),
     );
   }
 
@@ -1467,7 +1469,9 @@ class _GalleryViewState extends State<_GalleryView> {
   Timer? _timer;
   int _accumMs = 0;
 
-  int get _count => widget.item.images.length;
+  List<FeedImage> get _gallery => widget.item.galleryImages;
+
+  int get _count => _gallery.length;
 
   static const Map<String, String> _imgHeaders = {
     'Referer': 'https://www.douyin.com/',
@@ -1483,7 +1487,7 @@ class _GalleryViewState extends State<_GalleryView> {
     if (!mounted) return;
     for (final i in [page, page + 1, page - 1, page + 2, page - 2]) {
       if (i < 0 || i >= _count) continue;
-      precacheImage(_provider(widget.item.images[i]), context,
+      precacheImage(_provider(_gallery[i].url), context,
           onError: (_, __) {});
     }
   }
@@ -1567,7 +1571,7 @@ class _GalleryViewState extends State<_GalleryView> {
 
   @override
   Widget build(BuildContext context) {
-    final images = widget.item.images;
+    final images = _gallery;
     return ColoredBox(
       color: Colors.black,
       child: Stack(
@@ -1579,8 +1583,10 @@ class _GalleryViewState extends State<_GalleryView> {
             allowImplicitScrolling: true,
             onPageChanged: _onPageChanged,
             itemBuilder: (context, i) => _GalleryImage(
-              url: images[i],
-              provider: _provider(images[i]),
+              key: ValueKey('${widget.item.id}-$i'),
+              image: images[i],
+              provider: _provider(images[i].url),
+              active: widget.isCurrent && i == _page,
             ),
           ),
           if (images.length > 1)
@@ -1611,44 +1617,163 @@ class _GalleryViewState extends State<_GalleryView> {
   }
 }
 
-/// 图集里的单张图片：全屏 cover（铺满，不留大黑边），预缓存后直接出图。
-class _GalleryImage extends StatelessWidget {
-  const _GalleryImage({required this.url, required this.provider});
+/// 图集里的单张图片：完整显示（contain，不裁切放大）；实况图在当前页时循环播放视频。
+class _GalleryImage extends StatefulWidget {
+  const _GalleryImage({
+    super.key,
+    required this.image,
+    required this.provider,
+    required this.active,
+  });
 
-  final String url;
+  final FeedImage image;
   final ImageProvider provider;
+  final bool active;
+
+  @override
+  State<_GalleryImage> createState() => _GalleryImageState();
+}
+
+class _GalleryImageState extends State<_GalleryImage> {
+  int? _playerId;
+  int? _textureId;
+  bool _liveFailed = false;
+
+  bool get _isLive => widget.image.isLive && widget.image.videoUrl.isNotEmpty;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncLive();
+  }
+
+  @override
+  void didUpdateWidget(covariant _GalleryImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active ||
+        oldWidget.image.videoUrl != widget.image.videoUrl) {
+      _syncLive();
+    }
+  }
+
+  void _syncLive() {
+    if (_isLive && widget.active) {
+      _startLive();
+    } else {
+      _stopLive();
+    }
+  }
+
+  Future<void> _startLive() async {
+    if (_playerId != null || _liveFailed) return;
+    final res = await NativeVideoPlayer.instance.create();
+    if (!mounted || !_isLive || !widget.active) {
+      final pid0 = (res?['playerId'] as num?)?.toInt();
+      if (pid0 != null) await NativeVideoPlayer.instance.dispose(pid0);
+      return;
+    }
+    if (res == null) {
+      setState(() => _liveFailed = true);
+      return;
+    }
+    final pid = (res['playerId'] as num).toInt();
+    final tid = (res['textureId'] as num).toInt();
+    setState(() {
+      _playerId = pid;
+      _textureId = tid;
+    });
+    try {
+      await NativeVideoPlayer.instance.setLoop(pid, true);
+      await NativeVideoPlayer.instance.prepare(pid, widget.image.videoUrl, autoPlay: true);
+    } catch (_) {
+      if (mounted) setState(() => _liveFailed = true);
+    }
+  }
+
+  void _stopLive() {
+    final pid = _playerId;
+    _playerId = null;
+    if (mounted && _textureId != null) {
+      setState(() => _textureId = null);
+    } else {
+      _textureId = null;
+    }
+    if (pid != null) unawaited(NativeVideoPlayer.instance.dispose(pid));
+  }
+
+  @override
+  void dispose() {
+    final pid = _playerId;
+    _playerId = null;
+    if (pid != null) unawaited(NativeVideoPlayer.instance.dispose(pid));
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox.expand(
-      child: Image(
-        image: provider,
-        fit: BoxFit.cover,
-        gaplessPlayback: true,
-        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-          if (wasSynchronouslyLoaded || frame != null) return child;
-          // 帧还没解出来：先显示上一帧底色 + 小转圈，避免一大块纯黑。
-          return Stack(
-            fit: StackFit.expand,
-            children: [
-              child,
-              const Center(
-                child: SizedBox(
-                  width: 28,
-                  height: 28,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2.4,
-                    color: Colors.white70,
+    final img = widget.image;
+    final tid = _textureId;
+    final w = img.width > 0 ? img.width : 9;
+    final h = img.height > 0 ? img.height : 16;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Center(
+          child: Image(
+            image: widget.provider,
+            fit: BoxFit.contain,
+            gaplessPlayback: true,
+            frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+              if (wasSynchronouslyLoaded || frame != null) return child;
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  child,
+                  const Center(
+                    child: SizedBox(
+                      width: 28,
+                      height: 28,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.4,
+                        color: Colors.white70,
+                      ),
+                    ),
                   ),
-                ),
-              ),
-            ],
-          );
-        },
-        errorBuilder: (context, error, stack) => const Center(
-          child: Icon(Icons.broken_image_outlined, color: Colors.white38, size: 42),
+                ],
+              );
+            },
+            errorBuilder: (context, error, stack) => const Center(
+              child: Icon(Icons.broken_image_outlined,
+                  color: Colors.white38, size: 42),
+            ),
+          ),
         ),
-      ),
+        if (_isLive && tid != null)
+          Center(
+            child: FittedBox(
+              fit: BoxFit.contain,
+              child: SizedBox(
+                width: w.toDouble(),
+                height: h.toDouble(),
+                child: Texture(textureId: tid),
+              ),
+            ),
+          ),
+        if (_isLive)
+          Positioned(
+            left: 12,
+            top: MediaQuery.paddingOf(context).top + 54,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: Colors.black54,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Text('实况',
+                  style: TextStyle(color: Colors.white, fontSize: 11)),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -1985,51 +2110,91 @@ class _ActionRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final liked = controller.isLiked(item);
+    final followed = controller.isFollowed(item);
     final likeCount = item.likes + (liked ? 1 : 0);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        GestureDetector(
-          onTap: onOpenProfile,
-          child: Container(
-            width: 52,
-            height: 52,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: item.accent,
-              border: Border.all(color: Colors.white, width: 1.5),
-              image: item.avatarUrl.isNotEmpty
-                  ? DecorationImage(
-                      image: NetworkImage(item.avatarUrl),
-                      fit: BoxFit.cover,
-                    )
-                  : null,
-            ),
-            alignment: Alignment.center,
-            child: item.avatarUrl.isEmpty
-                ? Text(
-                    item.author.isEmpty ? '?' : item.author.characters.first,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 20,
-                      fontWeight: FontWeight.w700,
+        SizedBox(
+          width: 52,
+          height: 60,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              GestureDetector(
+                onTap: onOpenProfile,
+                child: Container(
+                  width: 52,
+                  height: 52,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: item.accent,
+                    border: Border.all(color: Colors.white, width: 1.5),
+                    image: item.avatarUrl.isNotEmpty
+                        ? DecorationImage(
+                            image: NetworkImage(item.avatarUrl, headers: const {
+                              'Referer': 'https://www.douyin.com/',
+                              'User-Agent':
+                                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36',
+                            }),
+                            fit: BoxFit.cover,
+                          )
+                        : null,
+                  ),
+                  alignment: Alignment.center,
+                  child: item.avatarUrl.isEmpty
+                      ? Text(
+                          item.author.isEmpty ? '?' : item.author.characters.first,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        )
+                      : null,
+                ),
+              ),
+              if (!followed && item.authorId.isNotEmpty)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: Center(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () async {
+                        final (ok, msg) = await controller.toggleFollow(item);
+                        if (context.mounted && msg.isNotEmpty) {
+                          showTopToast(context, ok ? msg : msg);
+                        }
+                      },
+                      child: Container(
+                        width: 22,
+                        height: 22,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFF2C55),
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white, width: 1.6),
+                        ),
+                        child: const Icon(Icons.add_rounded,
+                            color: Colors.white, size: 15),
+                      ),
                     ),
-                  )
-                : null,
+                  ),
+                ),
+            ],
           ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 10),
         _RailButton(
           icon: liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
           color: liked ? const Color(0xFFFF2C55) : Colors.white,
           label: _formatCount(likeCount),
           onTap: () async {
-            if (!controller.loggedIn) await controller.refreshLogin();
-            if (!controller.loggedIn) {
-              if (context.mounted) showTopToast(context, '请先登录抖音账号');
-              return;
+            final (ok, msg) = await controller.toggleLike(item);
+            if (!ok && context.mounted && msg.isNotEmpty) {
+              showTopToast(context, msg);
             }
-            controller.toggleLike(item);
           },
         ),
         const SizedBox(height: 14),
@@ -2672,6 +2837,26 @@ class _SettingsSheet extends StatelessWidget {
                     const SizedBox(height: 4),
                     const Text('默认：补全适应',
                         style: TextStyle(color: Colors.white38, fontSize: 11)),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.download_rounded,
+                          color: Color(0xFFFF6B85)),
+                      title: const Text('下载',
+                          style: TextStyle(color: Colors.white, fontSize: 14)),
+                      subtitle: const Text(
+                          '当前视频清晰度 / 音频 / 图集图片下载到本地（后台通知进度）',
+                          style: TextStyle(color: Colors.white38, fontSize: 11)),
+                      trailing: const Icon(Icons.chevron_right_rounded,
+                          color: Colors.white38),
+                      onTap: () {
+                        if (!controller.hasFeed || controller.items.isEmpty) return;
+                        final item = controller.current;
+                        final nav = Navigator.of(context);
+                        nav.pop();
+                        nav.push(MaterialPageRoute<void>(
+                            builder: (_) => DownloadPage(item: item)));
+                      },
+                    ),
                     const Divider(height: 28, color: Colors.white12),
                     ListTile(
                       contentPadding: EdgeInsets.zero,
@@ -4743,6 +4928,7 @@ class _CommentMediaViewerState extends State<_CommentMediaViewer> {
         children: [
           PageView.builder(
             controller: _pc,
+            scrollDirection: Axis.vertical,
             itemCount: widget.media.length,
             onPageChanged: (i) => setState(() => _index = i),
             itemBuilder: (context, i) {
